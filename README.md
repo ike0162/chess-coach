@@ -8,7 +8,7 @@ Instead of asking an LLM to calculate chess moves (which causes hallucinations),
 2. **Deterministic Fact Extractor (`backend/chess_facts.py`):** Uses `python-chess` and Static Exchange Evaluation (SEE) to verify hanging pieces, pins, forks, skewers, discovered attacks, back-rank threats, positional deltas, and exact net material outcomes along Stockfish's refutation and best lines.
 3. **Grounded Coach (`Meta Muse Ember 1.1` via OpenRouter):** Turns those verified engine facts into simple English explanations structured around **Why It Hurts → What It Leads To → What To Play Instead → Learning Moment**. Also includes interactive **What-If** testing on the board and a Q&A chat backed by live Stockfish checks.
 
-> Works even without an API key using the built-in deterministic engine-verified explainer, and upgrades smoothly to `meta/muse-ember-1.1:free` (or `meta/muse-ember-1.1`) when you add your OpenRouter key in **Settings**.
+> Works even without an API key using the built-in deterministic engine-verified explainer, and upgrades smoothly to `meta/muse-ember-1.1:free` (or `meta/muse-ember`) when you add your OpenRouter key in **Settings**.
 
 ---
 
@@ -27,7 +27,7 @@ Then open **http://127.0.0.1:8000** in your browser.
 
 ### 3. Add your OpenRouter API key (optional, free tier supported)
 1. Get an API key from [openrouter.ai/keys](https://openrouter.ai/keys).
-2. Click **Settings** in the top bar of the web app, paste your key, and pick **`meta/muse-ember-1.1:free`** (or **`meta/muse-ember-1.1`** if the free tier hits rate limits). Your key is saved locally in `.env` (gitignored).
+2. Click **Settings** in the top bar of the web app, paste your key, and pick **`meta/muse-ember-1.1:free`** (or **`meta/muse-ember`** if the free tier hits rate limits). Your key is saved locally in `.env` (gitignored).
 
 ---
 

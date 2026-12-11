@@ -16,8 +16,8 @@ PRESET_MODELS = [
         "label": "Meta Muse Ember 1.1 (Free)",
     },
     {
-        "id": "meta/muse-ember-1.1",
-        "label": "Meta Muse Ember 1.1 (Standard)",
+        "id": "meta/muse-ember",
+        "label": "Meta Muse Ember (Standard)",
     },
 ]
 

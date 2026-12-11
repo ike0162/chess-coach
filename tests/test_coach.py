@@ -99,6 +99,8 @@ def test_explain_move_calls_openrouter_and_parses_json(monkeypatch):
             captured["url"] = url
             captured["model"] = json["model"]
             captured["auth"] = headers["Authorization"]
+            captured["reasoning"] = json.get("reasoning")
+            captured["max_tokens"] = json.get("max_tokens")
             return FakeResponse()
 
     monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
@@ -108,6 +110,8 @@ def test_explain_move_calls_openrouter_and_parses_json(monkeypatch):
     assert exp.model == "meta/muse-ember-1.1:free"
     assert captured["model"] == "meta/muse-ember-1.1:free"
     assert captured["auth"] == "Bearer sk-or-test-key"
+    assert captured["reasoning"] == {"effort": "low"}
+    assert captured["max_tokens"] >= 3500
     assert "d5" in exp.what_it_leads_to
 
 
@@ -152,3 +156,61 @@ def test_ask_coach_runs_what_if_for_mentioned_move(monkeypatch):
     assert what_if is not None
     assert what_if["candidate_san"] == "d4"
     assert "d4" in ans
+
+
+def test_explain_move_empty_content_with_length_sets_notice(monkeypatch):
+    monkeypatch.setattr(settings, "openrouter_api_key", "sk-or-test-key")
+    monkeypatch.setattr(settings, "openrouter_model", "meta/muse-ember-1.1:free")
+
+    class FakeLengthEmpty:
+        status_code = 200
+
+        def json(self):
+            return {
+                "choices": [
+                    {
+                        "finish_reason": "length",
+                        "message": {"role": "assistant", "content": None},
+                    }
+                ]
+            }
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, *args, **kwargs):
+            return FakeLengthEmpty()
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    exp = asyncio.run(explain_move(_sample_move()))
+    assert exp.mode == "deterministic"
+    assert "length" in (exp.notice or "")
+
+
+def test_ask_coach_deterministic_best_move_details(monkeypatch):
+    monkeypatch.setattr(settings, "openrouter_api_key", "")
+    # Position where White plays Bc1-e3 (c1e3)
+    fen_before = "r2qkbnr/pbpp1ppp/1pn5/4p3/2BPP3/2N2N2/PPP2PPP/R1BQK2R w KQkq - 0 6"
+    ans, what_if, mode, _, _ = asyncio.run(
+        ask_coach(
+            fen=fen_before,
+            question="what does moving the bishop do here",
+            move_context={
+                "fen_before": fen_before,
+                "best_move_uci": "c1e3",
+                "best_move_san": "Be3",
+            },
+        )
+    )
+    assert mode == "deterministic"
+    assert what_if is None
+    assert "Be3" in ans
+    assert "bishop" in ans.lower()
+    assert "d4" in ans or "c1" in ans

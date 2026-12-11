@@ -136,6 +136,7 @@ class AskRequest(BaseModel):
     question: str
     candidate_move: str | None = None
     move_context: dict[str, Any] = Field(default_factory=dict)
+    history: list[dict[str, str]] = Field(default_factory=list)
 
 
 class AskResponse(BaseModel):

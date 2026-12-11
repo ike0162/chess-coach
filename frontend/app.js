@@ -99,6 +99,7 @@ const state = {
   whatIfMode: false,
   variation: null, // { label, fens: [], movesSan: [], movesUci: [], idx: 0 }
   explanations: new Map(), // ply -> ExplainResponse
+  chatHistory: [], // [{ role, content }] for current ply
   health: null,
 };
 
@@ -510,6 +511,8 @@ function goToPly(newPly) {
   const maxPly = state.review.moves.length;
   state.ply = Math.max(0, Math.min(maxPly, newPly));
   state.variation = null;
+  state.chatHistory = [];
+  els.askThread.innerHTML = "";
   els.whatifCard.classList.add("hidden");
 
   renderEvalBar();
@@ -732,7 +735,7 @@ async function openSettingsModal() {
   els.settingKeyStatus.textContent = s.openrouter_configured
     ? "An OpenRouter API key is currently saved in .env."
     : "No OpenRouter API key saved yet (using engine-verified mode).";
-  const presets = ["meta/muse-ember-1.1:free", "meta/muse-ember-1.1"];
+  const presets = ["meta/muse-ember-1.1:free", "meta/muse-ember"];
   if (presets.includes(s.openrouter_model)) {
     els.settingModelSelect.value = s.openrouter_model;
     els.customModelWrap.classList.add("hidden");
@@ -874,10 +877,18 @@ els.askForm.addEventListener("submit", async (e) => {
         fen: getCurrentFen(),
         question: q,
         move_context: move || {},
+        history: state.chatHistory,
       }),
     });
     coachBubble.textContent = res.answer;
+    state.chatHistory.push({ role: "user", content: q });
+    state.chatHistory.push({ role: "assistant", content: res.answer });
     if (res.notice) {
+      const noteEl = document.createElement("div");
+      noteEl.className = "muted";
+      noteEl.style.marginTop = "4px";
+      noteEl.textContent = `Note: ${res.notice}`;
+      coachBubble.appendChild(noteEl);
       els.coachNotice.textContent = res.notice;
       els.coachNotice.classList.remove("hidden");
     }

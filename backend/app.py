@@ -269,6 +269,7 @@ async def ask_coach_endpoint(req: AskRequest) -> AskResponse:
         question=req.question,
         candidate_move=req.candidate_move,
         move_context=move_ctx,
+        history=req.history,
     )
     return AskResponse(
         answer=answer,
