@@ -1,0 +1,125 @@
+from __future__ import annotations
+
+import chess
+
+from backend.chess_facts import (
+    annotate_line,
+    compute_positional_deltas,
+    detect_back_rank_threat,
+    detect_discovered_attacks,
+    detect_forks,
+    detect_pins,
+    detect_skewers,
+    extract_move_facts,
+    find_hanging_pieces,
+    see,
+)
+
+
+def test_see_and_hanging_pieces():
+    # White knight on f3 attacked by Black bishop on g4? No, let's set an undefended knight on e5 attacked by d6 pawn
+    board = chess.Board("rnbqkbnr/ppp1pppp/3p4/4N3/8/8/PPPPPPPP/RNBQKB1R b KQkq - 0 1")
+    assert see(board, chess.E5) == 3  # Pawn takes knight -> +3
+    hanging = find_hanging_pieces(board, chess.WHITE)
+    assert any(h["square"] == "e5" and h["piece"] == "knight" for h in hanging)
+
+    # Defended knight by pawn on d4: pawn takes knight (3), pawn recaptures (1) -> gain 2
+    board_defended = chess.Board("rnbqkbnr/ppp1pppp/3p4/4N3/3P4/8/PPP1PPPP/RNBQKB1R b KQkq - 0 1")
+    assert see(board_defended, chess.E5) == 2
+
+    # Bishop on c4 defended by pawn on b3, attacked by queen on c5 -> queen takes bishop (3), pawn takes queen (9) -> gain 0
+    board_safe = chess.Board("rnb1kbnr/pppppppp/8/2q5/2B5/1P6/P1PPPPPP/RNBQK1NR b KQkq - 0 1")
+    assert see(board_safe, chess.C4) == 0
+
+
+def test_detect_pins():
+    # White knight on f3 pinned to King on e1? No, White knight on d2 pinned to King on e1 by Black bishop on a5? No, b4!
+    # Diagonal e1-d2-c3-b4: White King on e1, White Knight on d2, Black Bishop on b4.
+    board = chess.Board("4k3/8/8/8/1b6/8/3N4/4K3 w - - 0 1")
+    pins = detect_pins(board, chess.WHITE)
+    assert len(pins) == 1
+    assert pins[0]["pinned_piece"] == "knight"
+    assert pins[0]["pinned_square"] == "d2"
+    assert pins[0]["pinner_piece"] == "bishop"
+    assert pins[0]["pinner_square"] == "b4"
+
+
+def test_detect_forks():
+    # White knight on c7 forking Black king on e8 and Black rook on a8
+    board = chess.Board("r3k3/2N5/8/8/8/8/8/4K3 b - - 0 1")
+    forks = detect_forks(board, chess.WHITE, focus_square=chess.C7)
+    assert len(forks) == 1
+    assert "king on e8" in forks[0]["targets"]
+    assert "rook on a8" in forks[0]["targets"]
+
+
+def test_detect_skewers():
+    # White rook on a1 skewering Black king on a5 in front of Black queen on a8
+    board = chess.Board("q3k3/8/8/K7/8/8/8/R7 b - - 0 1")
+    # Put Black king on a5 instead of White king
+    board = chess.Board("q7/8/8/k7/8/8/8/R3K3 b - - 0 1")
+    skewers = detect_skewers(board, chess.WHITE, focus_square=chess.A1)
+    assert len(skewers) == 1
+    assert skewers[0]["front"] == "king on a5"
+    assert skewers[0]["back"] == "queen on a8"
+
+
+def test_detect_discovered_attack():
+    # White rook on e1, White knight on e4, Black queen on e8. Moving Ne4-c5 uncovers Re1->Qe8!
+    board_before = chess.Board("4q1k1/8/8/8/4N3/8/8/4R1K1 w - - 0 1")
+    move = chess.Move.from_uci("e4c5")
+    board_after = board_before.copy()
+    board_after.push(move)
+    disc = detect_discovered_attacks(board_before, board_after, move)
+    assert len(disc) == 1
+    assert disc[0]["slider"] == "rook on e1"
+    assert disc[0]["target"] == "queen on e8"
+
+
+def test_detect_back_rank_threat():
+    board = chess.Board("6k1/5ppp/8/8/8/8/8/3R2K1 w - - 0 1")
+    threat = detect_back_rank_threat(board, chess.BLACK)
+    assert threat is not None
+    assert threat["king_square"] == "g8"
+
+
+def test_positional_deltas_and_annotate_line():
+    # Castling kingside
+    b1 = chess.Board("r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4")
+    b2 = b1.copy()
+    b2.push_san("O-O")
+    notes = compute_positional_deltas(b1, b2, chess.WHITE)
+    assert any("castles" in n for n in notes)
+
+    # Annotate line with mate
+    mate_board = chess.Board("6k1/5ppp/8/8/8/8/8/3R2K1 w - - 0 1")
+    walk = annotate_line(mate_board, ["d1d8"])
+    assert walk["ends_in_checkmate"] is True
+    assert walk["mate_winner"] == "white"
+
+
+def test_extract_move_facts_produces_grounded_deterministic_output():
+    # White plays Qxf7# vs blunder: let's test White playing Nf3->g5 leaving something hanging or allowing fork
+    board = chess.Board("r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4")
+    # Suppose White plays Nxe5? (loses knight for pawn if defended by Nxe5 -> Actually Nxe5 Nxe5 loses 2 points)
+    played = chess.Move.from_uci("f3e5")
+    best = chess.Move.from_uci("d2d3")
+    facts = extract_move_facts(
+        board_before=board,
+        played_move=played,
+        best_move=best,
+        best_line_uci=["d2d3", "f8c5"],
+        refutation_line_uci=["c6e5", "d2d4", "e5c4"],
+        eval_before_cp=20,
+        eval_after_cp=-220,
+        mate_before=None,
+        mate_after=None,
+        win_prob_loss=22.5,
+        classification="Blunder",
+    )
+    assert facts["played_san"] == "Nxe5"
+    assert facts["best_san"] == "d3"
+    assert "deterministic_explanation" in facts
+    det = facts["deterministic_explanation"]
+    assert "why_it_hurts" in det and "learning_moment" in det
+    assert facts["refutation_walkthrough"]["net_material_for_mover"] >= 2

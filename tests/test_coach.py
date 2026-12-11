@@ -1,0 +1,154 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import chess
+import httpx
+
+from backend.coach import ask_coach, explain_move
+from backend.config import settings
+from backend.models import MoveAnalysis
+
+
+def _sample_move() -> MoveAnalysis:
+    return MoveAnalysis(
+        ply=7,
+        move_number=4,
+        color="white",
+        san="Ng5",
+        uci="f3g5",
+        fen_before="r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+        fen_after="r1bqkb1r/pppp1ppp/2n2n2/4p1N1/2B1P3/8/PPPP1PPP/RNBQK2R b KQkq - 5 4",
+        eval_before_cp=25,
+        eval_after_cp=-80,
+        win_prob_before=52.0,
+        win_prob_after=40.0,
+        win_prob_loss=12.0,
+        accuracy=62.0,
+        classification="Mistake",
+        best_move_san="d3",
+        best_move_uci="d2d3",
+        best_line_san=["d3", "Bc5"],
+        best_line_uci=["d2d3", "f8c5"],
+        refutation_line_san=["d5", "exd5", "Na5"],
+        refutation_line_uci=["d7d5", "e4d5", "c6a5"],
+        is_critical=True,
+        facts={
+            "phase": "opening",
+            "move_description": "White plays Ng5",
+            "summary_tags": ["premature_attack"],
+            "played_move_issues": ["allows Black to strike in the center with d5"],
+            "deterministic_explanation": {
+                "headline": "Premature knight jump allows d5 counterstrike",
+                "why_it_hurts": "White plays Ng5 before finishing development.",
+                "what_it_leads_to": "Black hits back with d5, opening the center.",
+                "what_to_play_instead": "Play d3 to support e4 and develop naturally.",
+                "learning_moment": "Develop your pieces and secure the center before attacking.",
+            },
+        },
+    )
+
+
+def test_explain_move_without_api_key_falls_back_cleanly(monkeypatch):
+    monkeypatch.setattr(settings, "openrouter_api_key", "")
+    exp = asyncio.run(explain_move(_sample_move()))
+    assert exp.mode == "deterministic"
+    assert "d3" in exp.what_to_play_instead
+    assert exp.notice is not None
+
+
+def test_explain_move_calls_openrouter_and_parses_json(monkeypatch):
+    monkeypatch.setattr(settings, "openrouter_api_key", "sk-or-test-key")
+    monkeypatch.setattr(settings, "openrouter_model", "meta/muse-ember-1.1:free")
+
+    captured = {}
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "headline": "Ng5 attacks too early before developing",
+                                    "why_it_hurts": "Jumping with Ng5 leaves the center unsupported.",
+                                    "what_it_leads_to": "Black plays d5 and gains strong central counterplay.",
+                                    "what_to_play_instead": "Play d3 to solidify e4 and open the c1 bishop.",
+                                    "learning_moment": "Finish development before launching a flank attack.",
+                                }
+                            )
+                        }
+                    }
+                ]
+            }
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            captured["url"] = url
+            captured["model"] = json["model"]
+            captured["auth"] = headers["Authorization"]
+            return FakeResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+
+    exp = asyncio.run(explain_move(_sample_move()))
+    assert exp.mode == "llm"
+    assert exp.model == "meta/muse-ember-1.1:free"
+    assert captured["model"] == "meta/muse-ember-1.1:free"
+    assert captured["auth"] == "Bearer sk-or-test-key"
+    assert "d5" in exp.what_it_leads_to
+
+
+def test_explain_move_handles_429_rate_limit(monkeypatch):
+    monkeypatch.setattr(settings, "openrouter_api_key", "sk-or-test-key")
+    monkeypatch.setattr(settings, "openrouter_model", "meta/muse-ember-1.1:free")
+
+    class Fake429:
+        status_code = 429
+
+        def json(self):
+            return {}
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, *args, **kwargs):
+            return Fake429()
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    exp = asyncio.run(explain_move(_sample_move()))
+    assert exp.mode == "deterministic"
+    assert "429" in (exp.notice or "")
+
+
+def test_ask_coach_runs_what_if_for_mentioned_move(monkeypatch):
+    monkeypatch.setattr(settings, "openrouter_api_key", "")
+    ans, what_if, mode, _, _ = asyncio.run(
+        ask_coach(
+            fen=chess.STARTING_FEN,
+            question="What if I played d4 here?",
+        )
+    )
+    assert mode == "deterministic"
+    assert what_if is not None
+    assert what_if["candidate_san"] == "d4"
+    assert "d4" in ans

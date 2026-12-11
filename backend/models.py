@@ -1,0 +1,184 @@
+from __future__ import annotations
+
+from typing import Any, Literal
+from pydantic import BaseModel, Field
+
+
+Classification = Literal[
+    "Book",
+    "Best",
+    "Excellent",
+    "Good",
+    "Inaccuracy",
+    "Mistake",
+    "Blunder",
+    "Missed Win",
+]
+
+
+class GameListItem(BaseModel):
+    id: str
+    source: Literal["chesscom", "lichess", "pgn"]
+    url: str = ""
+    white: str = "White"
+    black: str = "Black"
+    white_elo: int | None = None
+    black_elo: int | None = None
+    result: str = "*"
+    time_control: str = ""
+    date: str = ""
+    opening: str = ""
+    pgn: str
+
+
+class EngineLine(BaseModel):
+    rank: int
+    move_san: str
+    move_uci: str
+    eval_cp: int | None = None
+    mate: int | None = None
+    line_san: list[str] = Field(default_factory=list)
+    line_uci: list[str] = Field(default_factory=list)
+
+
+class MoveAnalysis(BaseModel):
+    ply: int
+    move_number: int
+    color: Literal["white", "black"]
+    san: str
+    uci: str
+    fen_before: str
+    fen_after: str
+    eval_before_cp: int | None = None
+    eval_after_cp: int | None = None
+    mate_before: int | None = None
+    mate_after: int | None = None
+    win_prob_before: float
+    win_prob_after: float
+    win_prob_loss: float
+    accuracy: float
+    classification: Classification
+    best_move_san: str
+    best_move_uci: str
+    best_line_san: list[str] = Field(default_factory=list)
+    best_line_uci: list[str] = Field(default_factory=list)
+    refutation_line_san: list[str] = Field(default_factory=list)
+    refutation_line_uci: list[str] = Field(default_factory=list)
+    alternatives: list[EngineLine] = Field(default_factory=list)
+    is_critical: bool = False
+    facts: dict[str, Any] = Field(default_factory=dict)
+
+
+class GameReview(BaseModel):
+    game_id: str
+    game_hash: str
+    headers: dict[str, str] = Field(default_factory=dict)
+    player_color: Literal["white", "black"] | None = None
+    white_accuracy: float
+    black_accuracy: float
+    critical_plies: list[int] = Field(default_factory=list)
+    moves: list[MoveAnalysis] = Field(default_factory=list)
+    summary: dict[str, Any] | None = None
+
+
+class AnalyzeRequest(BaseModel):
+    pgn: str
+    player_username: str | None = None
+    player_color: Literal["white", "black"] | None = None
+    depth: int | None = None
+
+
+class ExplainRequest(BaseModel):
+    game_hash: str
+    ply: int
+    pgn: str | None = None
+    move: MoveAnalysis | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
+    force_refresh: bool = False
+
+
+class CoachExplanation(BaseModel):
+    headline: str
+    why_it_hurts: str
+    what_it_leads_to: str
+    what_to_play_instead: str
+    learning_moment: str
+    mode: Literal["llm", "deterministic"]
+    model: str | None = None
+    notice: str | None = None
+
+
+class ExplainResponse(BaseModel):
+    ply: int
+    explanation: CoachExplanation
+    facts: dict[str, Any] = Field(default_factory=dict)
+
+
+class SummaryRequest(BaseModel):
+    game_hash: str
+    force_refresh: bool = False
+
+
+class GameSummary(BaseModel):
+    overview: str
+    strengths: list[str] = Field(default_factory=list)
+    top_mistakes: list[str] = Field(default_factory=list)
+    practice_focus: str
+    mode: Literal["llm", "deterministic"]
+    model: str | None = None
+    notice: str | None = None
+
+
+class AskRequest(BaseModel):
+    game_hash: str | None = None
+    ply: int | None = None
+    fen: str
+    question: str
+    candidate_move: str | None = None
+    move_context: dict[str, Any] = Field(default_factory=dict)
+
+
+class AskResponse(BaseModel):
+    answer: str
+    what_if: dict[str, Any] | None = None
+    mode: Literal["llm", "deterministic"]
+    model: str | None = None
+    notice: str | None = None
+
+
+class WhatIfRequest(BaseModel):
+    fen: str
+    candidate_move: str
+    actual_move_uci: str | None = None
+    game_hash: str | None = None
+    ply: int | None = None
+
+
+class WhatIfResponse(BaseModel):
+    legal: bool
+    error: str | None = None
+    candidate_san: str | None = None
+    candidate_uci: str | None = None
+    fen_after: str | None = None
+    eval_before_cp: int | None = None
+    eval_after_cp: int | None = None
+    mate_before: int | None = None
+    mate_after: int | None = None
+    win_prob_loss: float | None = None
+    classification: str | None = None
+    best_move_san: str | None = None
+    best_move_uci: str | None = None
+    refutation_line_san: list[str] = Field(default_factory=list)
+    refutation_line_uci: list[str] = Field(default_factory=list)
+    best_line_san: list[str] = Field(default_factory=list)
+    facts: dict[str, Any] = Field(default_factory=dict)
+    explanation: str | None = None
+    mode: Literal["llm", "deterministic"] = "deterministic"
+    model: str | None = None
+    notice: str | None = None
+
+
+class SettingsUpdate(BaseModel):
+    openrouter_api_key: str | None = None
+    openrouter_model: str | None = None
+    stockfish_depth: int | None = None

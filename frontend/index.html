@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Chess Coach — Stockfish + Muse Ember 1.1</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-icon">♞</span>
+      <div>
+        <div class="brand-title">Chess Coach</div>
+        <div class="brand-sub" id="status-line">Checking Stockfish...</div>
+      </div>
+    </div>
+
+    <div class="import-bar">
+      <select id="platform-select" aria-label="Chess Platform">
+        <option value="chesscom">Chess.com</option>
+        <option value="lichess">Lichess</option>
+      </select>
+      <input id="username-input" type="text" placeholder="Username (e.g. Hikaru)" />
+      <button id="fetch-games-btn" class="btn btn-primary">Load Games</button>
+      <button id="open-pgn-btn" class="btn btn-secondary">Paste PGN</button>
+      <button id="open-settings-btn" class="btn btn-secondary">Settings</button>
+    </div>
+  </header>
+
+  <div id="progress-banner" class="progress-banner hidden">
+    <div class="progress-info">
+      <span id="progress-stage">Analyzing with Stockfish...</span>
+      <span id="progress-count">0 / 0</span>
+    </div>
+    <div class="progress-track">
+      <div id="progress-fill" class="progress-fill" style="width: 0%"></div>
+    </div>
+  </div>
+
+  <main class="workspace">
+    <!-- Left Column: Eval Bar + Board + Controls + Chart -->
+    <section class="board-column">
+      <div class="player-bar" id="top-player-bar">
+        <div class="player-meta">
+          <span class="color-dot black"></span>
+          <span class="player-name" id="top-player-name">Black</span>
+          <span class="player-elo" id="top-player-elo"></span>
+        </div>
+        <span class="accuracy-pill hidden" id="top-player-acc"></span>
+      </div>
+
+      <div class="board-row">
+        <div class="eval-bar-wrap" title="Stockfish Evaluation">
+          <div class="eval-bar-black" id="eval-bar-black" style="height: 50%"></div>
+          <span class="eval-score-label" id="eval-score-label">0.0</span>
+        </div>
+
+        <div class="board-stage">
+          <div id="chessboard" class="chessboard"></div>
+          <div id="whatif-banner" class="whatif-banner hidden">
+            <span>What-If Mode: click a piece and target square to test an alternative move</span>
+            <button id="exit-whatif-btn" class="btn btn-xs">Done</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="player-bar" id="bottom-player-bar">
+        <div class="player-meta">
+          <span class="color-dot white"></span>
+          <span class="player-name" id="bottom-player-name">White</span>
+          <span class="player-elo" id="bottom-player-elo"></span>
+        </div>
+        <span class="accuracy-pill hidden" id="bottom-player-acc"></span>
+      </div>
+
+      <div class="controls-bar">
+        <div class="nav-group">
+          <button id="btn-first" class="btn btn-icon" title="Start (Home)">|&lt;</button>
+          <button id="btn-prev" class="btn btn-icon" title="Previous (Left Arrow)">&lt;</button>
+          <button id="btn-next" class="btn btn-icon" title="Next (Right Arrow)">&gt;</button>
+          <button id="btn-last" class="btn btn-icon" title="End (End)">&gt;|</button>
+          <button id="btn-flip" class="btn btn-secondary" title="Flip Board (F)">Flip</button>
+        </div>
+        <button id="btn-whatif" class="btn btn-accent">Try What-If Move</button>
+      </div>
+
+      <div id="variation-bar" class="variation-bar hidden">
+        <div class="variation-actions">
+          <button id="btn-play-refutation" class="btn btn-xs btn-danger">Play Refutation</button>
+          <button id="btn-play-best" class="btn btn-xs btn-success">Play Best Line</button>
+        </div>
+        <div id="variation-stepper" class="variation-stepper hidden">
+          <span id="variation-label" class="variation-label"></span>
+          <button id="btn-var-prev" class="btn btn-xs">&lt;</button>
+          <button id="btn-var-next" class="btn btn-xs">&gt;</button>
+          <button id="btn-var-exit" class="btn btn-xs btn-secondary">Return to Game</button>
+        </div>
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-header">
+          <span>Win Probability Graph</span>
+          <span class="chart-legend">
+            <i class="dot blunder"></i>Blunder
+            <i class="dot mistake"></i>Mistake
+            <i class="dot inaccuracy"></i>Inaccuracy
+          </span>
+        </div>
+        <svg id="eval-chart" class="eval-chart"></svg>
+      </div>
+    </section>
+
+    <!-- Right Column: Coach / Moves / Summary -->
+    <section class="panel-column">
+      <div class="tabs">
+        <button class="tab active" data-tab="coach">Coach</button>
+        <button class="tab" data-tab="moves">Moves</button>
+        <button class="tab" data-tab="summary">Summary</button>
+      </div>
+
+      <!-- Empty Welcome State -->
+      <div id="empty-state" class="empty-state">
+        <h2>Ready to review your games</h2>
+        <p>
+          Fetch your recent games from <strong>Chess.com</strong> or <strong>Lichess</strong> above,
+          paste a PGN, or try a built-in sample game to see how Stockfish + Meta Muse Ember 1.1
+          explain mistakes in plain English.
+        </p>
+        <div class="empty-actions">
+          <button id="load-sample-btn" class="btn btn-primary">Analyze Sample Game</button>
+          <button id="empty-settings-btn" class="btn btn-secondary">Configure OpenRouter Key</button>
+        </div>
+      </div>
+
+      <!-- Coach Tab -->
+      <div id="tab-coach" class="tab-pane hidden">
+        <div class="critical-nav">
+          <div class="critical-controls">
+            <button id="btn-prev-mistake" class="btn btn-xs btn-secondary">&lt; Prev Mistake</button>
+            <span id="critical-counter" class="critical-counter">Critical Moments</span>
+            <button id="btn-next-mistake" class="btn btn-xs btn-secondary">Next Mistake &gt;</button>
+          </div>
+          <div id="critical-chips" class="critical-chips"></div>
+        </div>
+
+        <div id="move-banner" class="move-banner">
+          <div class="move-banner-main">
+            <span id="move-title" class="move-title">Starting Position</span>
+            <span id="move-badge" class="badge hidden"></span>
+          </div>
+          <div id="move-sub" class="move-sub">Step through moves or jump to a critical mistake.</div>
+        </div>
+
+        <div id="coach-notice" class="notice-banner hidden"></div>
+
+        <div id="coach-card" class="coach-card hidden">
+          <div class="coach-card-header">
+            <h3 id="coach-headline"></h3>
+            <span id="coach-mode-pill" class="mode-pill"></span>
+          </div>
+
+          <div class="lesson-block">
+            <div class="lesson-label">Why It Hurts / Works</div>
+            <p id="coach-why"></p>
+          </div>
+
+          <div class="lesson-block">
+            <div class="lesson-label">What It Leads To</div>
+            <p id="coach-leads"></p>
+          </div>
+
+          <div class="lesson-block">
+            <div class="lesson-label">What To Play Instead</div>
+            <p id="coach-instead"></p>
+          </div>
+
+          <div class="lesson-block takeaway">
+            <div class="lesson-label">Learning Moment</div>
+            <p id="coach-lesson"></p>
+          </div>
+
+          <details class="facts-drawer">
+            <summary>Verified Stockfish &amp; Board Facts (anti-hallucination data)</summary>
+            <pre id="facts-json"></pre>
+          </details>
+        </div>
+
+        <div id="whatif-card" class="whatif-card hidden">
+          <div class="whatif-card-header">
+            <strong id="whatif-title">What-If Result</strong>
+            <button id="close-whatif-card" class="btn btn-xs btn-secondary">Clear</button>
+          </div>
+          <p id="whatif-text"></p>
+        </div>
+
+        <div class="ask-box">
+          <div class="ask-header">Ask the Coach (or test "What if I played Bg5?")</div>
+          <div id="ask-thread" class="ask-thread"></div>
+          <form id="ask-form" class="ask-form">
+            <input
+              id="ask-input"
+              type="text"
+              placeholder="e.g. Why couldn't I take the pawn? or What if I played O-O?"
+            />
+            <button type="submit" class="btn btn-primary">Ask</button>
+          </form>
+        </div>
+      </div>
+
+      <!-- Moves Tab -->
+      <div id="tab-moves" class="tab-pane hidden">
+        <div class="accuracy-grid">
+          <div class="acc-box">
+            <span class="acc-label">White Accuracy</span>
+            <strong id="moves-white-acc">—</strong>
+          </div>
+          <div class="acc-box">
+            <span class="acc-label">Black Accuracy</span>
+            <strong id="moves-black-acc">—</strong>
+          </div>
+        </div>
+        <div id="moves-list" class="moves-list"></div>
+      </div>
+
+      <!-- Summary Tab -->
+      <div id="tab-summary" class="tab-pane hidden">
+        <div id="summary-content" class="summary-content">
+          <p class="muted">Loading game summary...</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Games Picker Modal -->
+  <div id="games-modal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3 id="games-modal-title">Recent Games</h3>
+        <button class="btn btn-xs btn-secondary modal-close">&times;</button>
+      </div>
+      <div id="games-list" class="games-list"></div>
+    </div>
+  </div>
+
+  <!-- Paste PGN Modal -->
+  <div id="pgn-modal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Paste PGN</h3>
+        <button class="btn btn-xs btn-secondary modal-close">&times;</button>
+      </div>
+      <textarea id="pgn-textarea" rows="10" placeholder="[Event &quot;...&quot;]&#10;1. e4 e5 2. Nf3 Nc6 ..."></textarea>
+      <div class="modal-footer">
+        <button id="pgn-sample-btn" class="btn btn-secondary">Insert Sample Game</button>
+        <button id="pgn-analyze-btn" class="btn btn-primary">Analyze Game</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settings-modal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Coach &amp; Engine Settings</h3>
+        <button class="btn btn-xs btn-secondary modal-close">&times;</button>
+      </div>
+      <form id="settings-form" class="settings-form">
+        <label>
+          <span>OpenRouter API Key (saved locally to <code>.env</code>)</span>
+          <input id="setting-api-key" type="password" placeholder="sk-or-v1-..." autocomplete="off" />
+          <small id="setting-key-status" class="muted"></small>
+        </label>
+
+        <label>
+          <span>AI Model Preset</span>
+          <select id="setting-model-select">
+            <option value="meta/muse-ember-1.1:free">Meta Muse Ember 1.1 (Free)</option>
+            <option value="meta/muse-ember-1.1">Meta Muse Ember 1.1 (Standard)</option>
+            <option value="custom">Custom OpenRouter Model ID...</option>
+          </select>
+        </label>
+
+        <label id="custom-model-wrap" class="hidden">
+          <span>Custom OpenRouter Model ID</span>
+          <input id="setting-custom-model" type="text" placeholder="provider/model-name" />
+        </label>
+
+        <label>
+          <span>Stockfish Depth: <strong id="setting-depth-val">16</strong></span>
+          <input id="setting-depth" type="range" min="10" max="22" step="1" value="16" />
+          <small class="muted">14–16 is ideal on MacBook Air M1 (fast &amp; accurate). 18+ takes longer.</small>
+        </label>
+
+        <div class="modal-footer">
+          <button type="submit" class="btn btn-primary">Save Settings</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
