@@ -30,4 +30,4 @@ echo "Starting Chess Coach on http://127.0.0.1:8000"
 echo "Press Ctrl+C to stop."
 echo ""
 
-exec .venv/bin/uvicorn backend.app:app --host 127.0.0.1 --port 8000
+exec .venv/bin/uvicorn backend.app:app --host 127.0.0.1 --port 8000 --reload

@@ -156,6 +156,7 @@ const els = {
   btnNext: document.getElementById("btn-next"),
   btnLast: document.getElementById("btn-last"),
   btnFlip: document.getElementById("btn-flip"),
+  turnPill: document.getElementById("turn-pill"),
   botAutoreply: document.getElementById("bot-autoreply"),
   botEloSelect: document.getElementById("bot-elo-select"),
   btnBotMove: document.getElementById("btn-bot-move"),
@@ -169,6 +170,7 @@ const els = {
   sandboxExplainText: document.getElementById("sandbox-explain-text"),
   closeSandboxExplain: document.getElementById("close-sandbox-explain"),
   variationBar: document.getElementById("variation-bar"),
+  btnRetryMove: document.getElementById("btn-retry-move"),
   btnPlayRefutation: document.getElementById("btn-play-refutation"),
   btnPlayBest: document.getElementById("btn-play-best"),
   variationStepper: document.getElementById("variation-stepper"),
@@ -249,6 +251,14 @@ async function apiJson(url, options = {}) {
   });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
+    if (
+      resp.status === 404 &&
+      (url.startsWith("/api/sandbox") || url.startsWith("/api/position-eval"))
+    ) {
+      throw new Error(
+        "Backend server needs a restart to load new endpoints — press Ctrl+C in your terminal and run ./start.sh again."
+      );
+    }
     throw new Error(data.detail || `Request failed (${resp.status})`);
   }
   return data;
@@ -421,8 +431,13 @@ function renderBoardAndVariation() {
     }
   }
 
+  const curFen = getCurrentFen();
+  const { turn } = parseFenBoard(curFen);
+  els.turnPill.textContent = turn === "white" ? "White to move" : "Black to move";
+  els.turnPill.className = `turn-pill ${turn === "white" ? "turn-white" : "turn-black"}`;
+
   boardView.setState({
-    fen: getCurrentFen(),
+    fen: curFen,
     flipped: state.flipped,
     lastMove,
     arrows,
@@ -1192,7 +1207,17 @@ els.btnFlip.addEventListener("click", () => {
   renderBoardAndVariation();
 });
 
+function retryCurrentMove() {
+  const move = getCurrentMove();
+  if (!move) return;
+  const targetPly = Math.max(0, state.ply - 1);
+  goToPly(targetPly);
+  const labelSide = move.color === "white" ? "White" : "Black";
+  els.ckVerdict.textContent = `Retry ${move.move_number}${move.color === "white" ? "." : "..."}${move.san}: drag or click any ${labelSide} piece to test an alternative!`;
+}
+
 els.btnBotMove.addEventListener("click", handleBotMoveClick);
+els.btnRetryMove.addEventListener("click", retryCurrentMove);
 els.btnSandboxUndo.addEventListener("click", undoSandboxMove);
 els.btnSandboxExplain.addEventListener("click", explainLastSandboxMove);
 els.btnSandboxExit.addEventListener("click", exitSandbox);
