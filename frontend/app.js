@@ -1,5 +1,6 @@
 import { ChessBoardView, parseFenBoard } from "/static/board.js";
 import { renderEvalChart } from "/static/eval_chart.js";
+import { formatMoveLabel, renderRichCoachHtml, toFigurine } from "/static/format.js";
 
 const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
@@ -370,11 +371,11 @@ function renderSandboxBar() {
     ? state.review.moves[state.sandbox.anchorPly - 1]
     : null;
   const anchorLabel = anchorMove
-    ? `from ${anchorMove.move_number}${anchorMove.color === "white" ? "." : "..."}${anchorMove.san}: `
+    ? `from ${formatMoveLabel(anchorMove.move_number, anchorMove.color, anchorMove.san)}: `
     : "from start: ";
   const lineText = state.sandbox.nodes
     .slice(1)
-    .map((n) => (n.byBot ? `${n.moveSan} (bot)` : n.moveSan))
+    .map((n) => (n.byBot ? `${toFigurine(n.moveSan)} (bot)` : toFigurine(n.moveSan)))
     .join(" ");
   els.sandboxLine.textContent = anchorLabel + lineText;
 }
@@ -459,7 +460,7 @@ function renderEngineLines(lines, statusText = "") {
     row.className = "engine-line-item";
     const evalStr = formatEvalText(line.eval_cp, line.mate);
     const isNeg = evalStr.startsWith("-");
-    const movesText = (line.line_san || [line.move_san]).join(", ");
+    const movesText = (line.line_san || [line.move_san]).map(toFigurine).join("  ");
     row.innerHTML = `
       <span class="engine-eval-pill ${isNeg ? "eval-neg" : "eval-pos"}">${evalStr}</span>
       <span class="engine-line-moves">${movesText}</span>
@@ -552,7 +553,7 @@ function renderVerdictAndSnippet() {
     const evalTxt = last.evalData
       ? formatEvalText(last.evalData.eval_cp, last.evalData.mate)
       : "...";
-    els.ckVerdict.textContent = `Sandbox: ${last.moveSan}${last.byBot ? " (bot)" : ""} • Eval ${evalTxt}`;
+    els.ckVerdict.innerHTML = `Sandbox: <span class="move-chip">${toFigurine(last.moveSan)}</span>${last.byBot ? " (bot)" : ""} • Eval ${evalTxt}`;
     return;
   }
 
@@ -566,9 +567,9 @@ function renderVerdictAndSnippet() {
   const icon = CLS_ICONS[move.classification] || "•";
   const bestPart =
     move.best_move_san && move.best_move_san !== move.san
-      ? ` • ★ ${move.best_move_san} was best`
+      ? ` • ★ <span class="move-chip">${toFigurine(move.best_move_san)}</span> was best`
       : " • Top engine choice";
-  els.ckVerdict.textContent = `${icon} ${move.san} is ${move.classification}${bestPart}`;
+  els.ckVerdict.innerHTML = `${icon} <span class="move-chip">${toFigurine(move.san)}</span> is ${move.classification}${bestPart}`;
 }
 
 function renderCriticalNav() {
@@ -587,8 +588,7 @@ function renderCriticalNav() {
     if (!m) return;
     const btn = document.createElement("button");
     btn.className = `crit-chip ${state.ply === p ? "active" : ""}`;
-    const prefix = m.color === "white" ? `${m.move_number}.` : `${m.move_number}...`;
-    btn.textContent = `${prefix}${m.san}`;
+    btn.textContent = formatMoveLabel(m.move_number, m.color, m.san);
     btn.title = `${m.classification} (-${m.win_prob_loss}% win chance)`;
     btn.addEventListener("click", () => goToPly(p));
     els.criticalChips.appendChild(btn);
@@ -627,7 +627,7 @@ function makeMoveCell(m) {
   cell.className = `move-cell ${state.ply === m.ply && !state.sandbox ? "active" : ""}`;
   const clsNoSpace = m.classification.replace(/\s+/g, "");
   const icon = CLS_ICONS[m.classification] || "•";
-  cell.innerHTML = `<span class="cls-icon cls-${clsNoSpace}">${icon}</span><span>${m.san}</span>`;
+  cell.innerHTML = `<span class="cls-icon cls-${clsNoSpace}">${icon}</span><span class="move-san">${toFigurine(m.san)}</span>`;
   cell.title = `${m.classification} (Win loss: ${m.win_prob_loss}%)`;
   cell.addEventListener("click", () => {
     goToPly(m.ply);
@@ -692,17 +692,17 @@ function showExplanation(res, loadingAi = false) {
       : "Engine-Verified";
   els.coachModePill.textContent = modeLabel;
 
-  els.coachWhy.textContent = exp.why_it_hurts;
-  els.coachLeads.textContent = exp.what_it_leads_to;
-  els.coachInstead.textContent = exp.what_to_play_instead;
-  els.coachLesson.textContent = exp.learning_moment;
+  els.coachWhy.innerHTML = renderRichCoachHtml(exp.why_it_hurts);
+  els.coachLeads.innerHTML = renderRichCoachHtml(exp.what_it_leads_to);
+  els.coachInstead.innerHTML = renderRichCoachHtml(exp.what_to_play_instead);
+  els.coachLesson.innerHTML = renderRichCoachHtml(exp.learning_moment);
   els.factsJson.textContent = JSON.stringify(res.facts || {}, null, 2);
 
   // Sync compact Coach Insight right above Moves list
   els.ckCoachSnippet.classList.remove("hidden");
   els.ckSnippetMode.textContent = `Coach • ${modeLabel}`;
-  els.ckSnippetTitle.textContent = exp.headline;
-  els.ckSnippetBody.textContent = `${exp.why_it_hurts} ${exp.learning_moment}`;
+  els.ckSnippetTitle.innerHTML = renderRichCoachHtml(exp.headline);
+  els.ckSnippetBody.innerHTML = renderRichCoachHtml(`${exp.why_it_hurts}\n${exp.learning_moment}`);
 
   if (exp.notice && !loadingAi) {
     els.coachNotice.textContent = exp.notice;
@@ -724,19 +724,19 @@ async function loadGameSummary() {
       ${s.notice ? `<div class="notice-banner">${s.notice}</div>` : ""}
       <div class="summary-section">
         <h4>Game Overview (${s.mode === "llm" ? s.model : "Engine-Verified"})</h4>
-        <p>${s.overview}</p>
+        <div class="rich-text">${renderRichCoachHtml(s.overview)}</div>
       </div>
       <div class="summary-section">
         <h4>What Went Well</h4>
-        <ul>${s.strengths.map((x) => `<li>${x}</li>`).join("")}</ul>
+        <ul>${s.strengths.map((x) => `<li>${renderRichCoachHtml(x)}</li>`).join("")}</ul>
       </div>
       <div class="summary-section">
         <h4>Key Turning Points</h4>
-        <ul>${s.top_mistakes.map((x) => `<li>${x}</li>`).join("")}</ul>
+        <ul>${s.top_mistakes.map((x) => `<li>${renderRichCoachHtml(x)}</li>`).join("")}</ul>
       </div>
       <div class="summary-section">
         <h4>What To Practice Next</h4>
-        <p>${s.practice_focus}</p>
+        <div class="rich-text">${renderRichCoachHtml(s.practice_focus)}</div>
       </div>
     `;
   } catch (err) {
@@ -752,12 +752,11 @@ function renderMoveHeader() {
     els.moveSub.textContent = "Use > or Next Mistake to inspect the game.";
     return;
   }
-  const prefix = move.color === "white" ? `${move.move_number}.` : `${move.move_number}...`;
-  els.moveTitle.textContent = `${prefix} ${move.san}`;
+  els.moveTitle.textContent = formatMoveLabel(move.move_number, move.color, move.san);
   const clsNoSpace = move.classification.replace(/\s+/g, "");
   els.moveBadge.textContent = move.classification;
   els.moveBadge.className = `badge badge-${clsNoSpace}`;
-  els.moveSub.textContent = `Eval: ${formatEvalText(move.eval_before_cp, move.mate_before)} → ${formatEvalText(move.eval_after_cp, move.mate_after)} • Best: ${move.best_move_san} • Win loss: ${move.win_prob_loss}%`;
+  els.moveSub.textContent = `Eval: ${formatEvalText(move.eval_before_cp, move.mate_before)} → ${formatEvalText(move.eval_after_cp, move.mate_after)} • Best: ${toFigurine(move.best_move_san)}`;
 }
 
 function goToPly(newPly) {
@@ -981,8 +980,8 @@ async function explainLastSandboxMove() {
       els.sandboxExplainText.textContent = res.error || "Could not evaluate move.";
       return;
     }
-    els.sandboxExplainTitle.textContent = `${res.candidate_san} (${res.classification})`;
-    els.sandboxExplainText.textContent = res.explanation;
+    els.sandboxExplainTitle.innerHTML = `<span class="move-chip">${toFigurine(res.candidate_san)}</span> (${res.classification})`;
+    els.sandboxExplainText.innerHTML = renderRichCoachHtml(res.explanation);
   } catch (err) {
     els.sandboxExplainText.textContent = err.message;
   }
@@ -1283,7 +1282,7 @@ els.askForm.addEventListener("submit", async (e) => {
         history: state.chatHistory,
       }),
     });
-    coachBubble.textContent = res.answer;
+    coachBubble.innerHTML = renderRichCoachHtml(res.answer);
     state.chatHistory.push({ role: "user", content: q });
     state.chatHistory.push({ role: "assistant", content: res.answer });
     if (res.notice) {

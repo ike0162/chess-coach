@@ -214,3 +214,13 @@ def test_ask_coach_deterministic_best_move_details(monkeypatch):
     assert "Be3" in ans
     assert "bishop" in ans.lower()
     assert "d4" in ans or "c1" in ans
+
+
+def test_prompts_enforce_beginner_friendly_language_and_spacing():
+    from backend.coach import COACH_SYSTEM_PROMPT, QA_SYSTEM_PROMPT
+
+    assert "you" in COACH_SYSTEM_PROMPT.lower()
+    assert "centipawns" in COACH_SYSTEM_PROMPT.lower()
+    assert "5. Qh5+" in COACH_SYSTEM_PROMPT
+    assert "5. Qh5+" in QA_SYSTEM_PROMPT
+    assert "VERIFIED_POSITION_CONTEXT" in QA_SYSTEM_PROMPT

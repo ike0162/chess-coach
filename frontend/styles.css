@@ -917,13 +917,39 @@ input:focus, select:focus, textarea:focus {
   white-space: nowrap;
 }
 
-.lesson-block p { margin: 2px 0 0; font-size: 0.9rem; }
+.lesson-block p { margin: 4px 0 0; font-size: 0.9rem; }
+.lesson-block ul { margin: 4px 0 0; padding-left: 18px; font-size: 0.9rem; }
 .lesson-label {
   font-size: 0.74rem;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted);
   font-weight: 700;
+}
+
+.move-chip {
+  display: inline-block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.84em;
+  font-weight: 700;
+  background: rgba(56, 189, 248, 0.14);
+  color: #e0f2fe;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  padding: 0 5px;
+  border-radius: 4px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.move-san {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.ck-coach-snippet strong p {
+  margin: 0;
+}
+.ck-coach-snippet p + p {
+  margin-top: 4px;
 }
 
 .lesson-block.takeaway {
@@ -978,7 +1004,11 @@ input:focus, select:focus, textarea:focus {
   overflow-y: auto;
 }
 
-.msg { padding: 7px 10px; border-radius: 6px; font-size: 0.86rem; }
+.msg { padding: 8px 11px; border-radius: 6px; font-size: 0.87rem; line-height: 1.5; }
+.msg p { margin: 0; }
+.msg p + p { margin-top: 6px; }
+.msg ul { margin: 6px 0 0; padding-left: 18px; }
+.msg li + li { margin-top: 3px; }
 .msg-user { background: rgba(56, 189, 248, 0.14); align-self: flex-end; max-width: 88%; }
 .msg-coach { background: var(--panel); border: 1px solid var(--border); align-self: flex-start; max-width: 95%; }
 .ask-form { display: flex; gap: 6px; }

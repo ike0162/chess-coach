@@ -162,8 +162,9 @@ async def get_job(job_id: str) -> dict[str, Any]:
 @app.post("/api/explain", response_model=ExplainResponse)
 async def explain_move_endpoint(req: ExplainRequest) -> ExplainResponse:
     active_model = settings.openrouter_model
+    cache_model_key = f"{active_model}|v2"
     if not req.force_refresh and settings.openrouter_api_key:
-        cached = store.get_explanation(req.game_hash, req.ply, active_model)
+        cached = store.get_explanation(req.game_hash, req.ply, cache_model_key)
         if cached is not None:
             exp = CoachExplanation(**cached)
             review_data = store.get_review(req.game_hash)
@@ -193,7 +194,7 @@ async def explain_move_endpoint(req: ExplainRequest) -> ExplainResponse:
 
     explanation = await explain_move(target_move, headers=headers)
     if explanation.mode == "llm":
-        store.save_explanation(req.game_hash, req.ply, active_model, explanation.model_dump())
+        store.save_explanation(req.game_hash, req.ply, cache_model_key, explanation.model_dump())
 
     return ExplainResponse(
         ply=req.ply,
@@ -205,8 +206,9 @@ async def explain_move_endpoint(req: ExplainRequest) -> ExplainResponse:
 @app.post("/api/summary", response_model=GameSummary)
 async def summarize_game_endpoint(req: SummaryRequest) -> GameSummary:
     active_model = settings.openrouter_model
+    cache_model_key = f"{active_model}|v2"
     if not req.force_refresh and settings.openrouter_api_key:
-        cached = store.get_summary(req.game_hash, active_model)
+        cached = store.get_summary(req.game_hash, cache_model_key)
         if cached is not None:
             return GameSummary(**cached)
 
@@ -217,7 +219,7 @@ async def summarize_game_endpoint(req: SummaryRequest) -> GameSummary:
     review = GameReview(**review_data)
     summary = await summarize_game(review)
     if summary.mode == "llm":
-        store.save_summary(req.game_hash, active_model, summary.model_dump())
+        store.save_summary(req.game_hash, cache_model_key, summary.model_dump())
     return summary
 
 

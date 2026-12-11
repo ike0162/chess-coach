@@ -436,7 +436,7 @@ def compute_positional_deltas(
 
 
 def annotate_line(
-    board_start: chess.Board, uci_moves: list[str], max_plies: int = 6
+    board_start: chess.Board, uci_moves: list[str], max_plies: int = 8
 ) -> dict[str, Any]:
     mover_color = board_start.turn
     start_diff = material_score(board_start, mover_color) - material_score(
@@ -458,7 +458,7 @@ def annotate_line(
 
         side = "White" if b.turn == chess.WHITE else "Black"
         move_num = b.fullmove_number
-        prefix = f"{move_num}." if b.turn == chess.WHITE else f"{move_num}..."
+        prefix = f"{move_num}. " if b.turn == chess.WHITE else f"{move_num}... "
         moving_piece = b.piece_at(move.from_square)
         captured_piece = b.piece_at(move.to_square)
         is_en_passant = b.is_en_passant(move)
@@ -589,8 +589,8 @@ def extract_move_facts(
             pass
 
     # Refutation & Best Line walkthroughs
-    refutation_walk = annotate_line(board_after_played, refutation_line_uci, max_plies=6)
-    best_walk = annotate_line(board_before, best_line_uci, max_plies=6)
+    refutation_walk = annotate_line(board_after_played, refutation_line_uci, max_plies=8)
+    best_walk = annotate_line(board_before, best_line_uci, max_plies=8)
 
     # Best move tactical bonuses
     best_forks = detect_forks(board_after_best, mover, focus_square=best_move.to_square)
@@ -628,9 +628,9 @@ def extract_move_facts(
 
     for h in hanging_own[:2]:
         tags.append(f"leaves_{h['piece']}_on_{h['square']}_hanging")
-        status = "undefended" if h["undefended"] else "under-defended"
+        status = "unprotected" if h["undefended"] else "lightly defended"
         issues.append(
-            f"leaves the {h['piece']} on {h['square']} {status} (loses ~{h['see_loss']} pawn(s) of material)"
+            f"leaves your {h['piece']} on {h['square']} {status} (losing about {h['see_loss']} point(s) of material)"
         )
 
     for f in opp_forks_in_refutation:
@@ -672,7 +672,7 @@ def extract_move_facts(
         # From opponent's perspective, opponent gains material
         opp_gain = refutation_walk["net_material_for_mover"]
         tags.append("loses_material_in_tactics")
-        issues.append(f"allows {opp_name} to win {opp_gain} pawn(s) of material in the forcing line")
+        issues.append(f"allows {opp_name} to win {opp_gain} point(s) of material in the sequence")
 
     if not issues and positional_notes:
         issues.extend(positional_notes[:2])
@@ -770,46 +770,46 @@ def build_deterministic_explanation(facts: dict[str, Any]) -> dict[str, str]:
     if issues:
         headline = f"{played_san} {issues[0]}"
         if len(headline) > 78:
-            headline = f"{cls}: {played_san} gives away {loss:.0f}% win chance"
+            headline = f"{cls}: {played_san} loses the advantage"
         why = f"{facts['move_description']}, which " + "; ".join(issues[:2]) + "."
     else:
-        headline = f"{cls}: {played_san} drops {loss:.0f}% win probability"
-        why = f"{facts['move_description']}. This concedes an advantage of roughly {loss:.0f}% win probability compared to {best_san}."
+        headline = f"{cls}: {played_san} misses a stronger option ({best_san})"
+        why = f"{facts['move_description']}. This gives your opponent more counterplay than playing {best_san}."
 
     ref_steps = ref_walk.get("steps") or []
     if ref_steps:
-        leads = "The refutation runs: " + " → ".join(ref_steps[:4]) + "."
+        leads = "Your opponent can reply with: " + " → ".join(ref_steps[:4]) + "."
         if ref_walk.get("ends_in_checkmate"):
-            leads += " This forces checkmate."
+            leads += " This leads to checkmate."
         elif ref_walk.get("net_material_for_mover", 0) > 0:
-            leads += f" Net result: opponent wins {ref_walk['net_material_for_mover']} pawn(s) of material."
+            leads += f" By the end, your opponent comes out {ref_walk['net_material_for_mover']} point(s) of material ahead."
     else:
-        leads = "Your opponent can immediately seize the initiative and improve their position."
+        leads = "Your opponent can immediately take the initiative and create threats."
 
     best_steps = best_walk.get("steps") or []
     instead = f"Play {best_san}"
     if best_reasons:
         instead += f", which {' and '.join(best_reasons[:2])}"
     if best_steps:
-        instead += f". Engine line: {' → '.join(best_steps[:4])}."
+        instead += f". A strong follow-up is: {' → '.join(best_steps[:4])}."
     else:
         instead += "."
 
     human_alt = facts.get("human_alternative")
     if human_alt:
-        instead += f" (Practical alternative: {human_alt['move_san']}.)"
+        instead += f" (Another practical option is {human_alt['move_san']}.)"
 
     tags = facts.get("summary_tags") or []
     if any("hanging" in t for t in tags):
-        lesson = "Before moving, scan your own pieces and verify that every piece remains defended against captures."
+        lesson = "Before moving, scan your pieces and make sure none are left unprotected."
     elif "allows_fork" in tags or "allows_skewer" in tags or "allows_discovered_attack" in tags:
-        lesson = "Check your opponent's forcing checks and double-attacks before committing to your move."
+        lesson = "Always check your opponent's checks, captures, and double-attacks before moving."
     elif any("missed_mate" in t for t in tags):
-        lesson = "When the enemy king is exposed, calculate all checks and mating nets first."
+        lesson = "When the enemy king is exposed, look for checks and checkmate patterns first."
     elif any("back_rank" in t for t in tags):
-        lesson = "Watch for back-rank weakness—create luft or keep a defender guarding the first rank."
+        lesson = "Watch out for back-rank mates—give your king an escape square or keep a rook guarding the back rank."
     else:
-        lesson = f"In the {facts['phase']}, compare candidate moves by checking opponent counterplay first."
+        lesson = f"In the {facts['phase']}, ask how your opponent will respond before committing to your move."
 
     return {
         "headline": headline,

@@ -91,11 +91,22 @@ def test_positional_deltas_and_annotate_line():
     notes = compute_positional_deltas(b1, b2, chess.WHITE)
     assert any("castles" in n for n in notes)
 
-    # Annotate line with mate
+    # Annotate line with mate & check clean move-number spacing
     mate_board = chess.Board("6k1/5ppp/8/8/8/8/8/3R2K1 w - - 0 1")
     walk = annotate_line(mate_board, ["d1d8"])
     assert walk["ends_in_checkmate"] is True
     assert walk["mate_winner"] == "white"
+    assert walk["steps"][0].startswith("1. Rd8# ")
+
+    # 8-ply refutation depth captures full sequence (e.g., 5. Qh5+ g6 6. Nxg6 d5 7. Nxh8+ Kd7 8. Qxd5+ Nd6)
+    f6_board = chess.Board("rnbqkb1r/pppp2pp/5p2/4N3/2B1n3/8/PPPP1PPP/RNBQK2R w KQkq - 0 5")
+    walk_f6 = annotate_line(
+        f6_board,
+        ["d1h5", "g7g6", "e5g6", "d7d5", "g6h8", "e8d7", "h5d5", "e4d6"],
+        max_plies=8,
+    )
+    assert len(walk_f6["steps"]) == 8
+    assert walk_f6["net_material_for_mover"] == 7
 
 
 def test_extract_move_facts_produces_grounded_deterministic_output():

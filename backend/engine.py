@@ -332,8 +332,8 @@ class StockfishAnalyzer:
 
                 best_move = best_pv[0] if best_pv else move
                 best_san = b_before.san(best_move)
-                best_line_san, best_line_uci = _pv_to_san(b_before, best_pv, max_plies=6)
-                ref_line_san, ref_line_uci = _pv_to_san(b_after, refutation_pv, max_plies=6)
+                best_line_san, best_line_uci = _pv_to_san(b_before, best_pv, max_plies=8)
+                ref_line_san, ref_line_uci = _pv_to_san(b_after, refutation_pv, max_plies=8)
 
                 # Recompute win_prob & accuracy after possible deep refinement
                 wp_before_w = win_prob_white(pre["cp"], pre["mate"], b_before)
@@ -467,8 +467,8 @@ class StockfishAnalyzer:
         best_pv = pre["pv"]
         best_move = best_pv[0] if best_pv else move
         best_san = board.san(best_move)
-        best_line_san, best_line_uci = _pv_to_san(board, best_pv, max_plies=6)
-        ref_line_san, ref_line_uci = _pv_to_san(board_after, post["pv"], max_plies=6)
+        best_line_san, best_line_uci = _pv_to_san(board, best_pv, max_plies=8)
+        ref_line_san, ref_line_uci = _pv_to_san(board_after, post["pv"], max_plies=8)
 
         wp_before_w = win_prob_white(pre["cp"], pre["mate"], board)
         wp_after_w = win_prob_white(post["cp"], post["mate"], board_after)
