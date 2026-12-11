@@ -19,11 +19,14 @@ from backend.models import (
     AnalyzeRequest,
     AskRequest,
     AskResponse,
+    BotMoveRequest,
     CoachExplanation,
     ExplainRequest,
     ExplainResponse,
     GameReview,
     GameSummary,
+    PositionEvalRequest,
+    SandboxMoveRequest,
     SettingsUpdate,
     SummaryRequest,
     WhatIfRequest,
@@ -300,3 +303,32 @@ async def update_settings(req: SettingsUpdate) -> dict[str, Any]:
         persist=True,
     )
     return await get_settings()
+
+
+@app.post("/api/position-eval")
+async def position_eval_endpoint(req: PositionEvalRequest) -> dict[str, Any]:
+    try:
+        return analyzer.evaluate_position(req.fen, depth=req.depth, multipv=req.multipv)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid FEN: {exc}") from exc
+
+
+@app.post("/api/sandbox/move")
+async def sandbox_move_endpoint(req: SandboxMoveRequest) -> dict[str, Any]:
+    try:
+        return analyzer.apply_sandbox_move(
+            fen=req.fen,
+            move_str=req.move,
+            bot_reply=req.bot_reply,
+            bot_elo=req.bot_elo,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid FEN: {exc}") from exc
+
+
+@app.post("/api/sandbox/bot-move")
+async def sandbox_bot_move_endpoint(req: BotMoveRequest) -> dict[str, Any]:
+    try:
+        return analyzer.play_bot_move(fen=req.fen, elo=req.elo)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid FEN: {exc}") from exc

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import chess
 import pytest
 
 from backend.config import settings
@@ -49,3 +50,43 @@ def test_win_prob_and_accuracy_math():
     assert win_prob_white(None, -2) == 0.0
     assert move_accuracy(0.0) == 100.0
     assert move_accuracy(25.0) < 40.0
+
+
+@pytest.mark.skipif(not settings.stockfish_path, reason="Stockfish binary not installed")
+def test_sandbox_evaluate_and_adjustable_elo_bot():
+    analyzer = StockfishAnalyzer()
+    try:
+        # 1. evaluate_position returns MultiPV=3 lines
+        ev = analyzer.evaluate_position(chess.STARTING_FEN, depth=10, multipv=3)
+        assert ev["is_game_over"] is False
+        assert len(ev["lines"]) == 3
+        assert 40.0 <= ev["win_prob_white"] <= 65.0
+
+        # 2. Bot at 600 Elo (human-calibrated MultiPV sampling)
+        b600 = analyzer.play_bot_move(chess.STARTING_FEN, elo=600)
+        assert b600["game_over"] is False
+        assert b600["bot_move_san"]
+        assert b600["eval_after"]["lines"]
+
+        # 3. Bot at 1500 Elo (native UCI_LimitStrength) and verify strength is restored afterward
+        b1500 = analyzer.play_bot_move(chess.STARTING_FEN, elo=1500)
+        assert b1500["game_over"] is False
+        assert b1500["bot_move_san"]
+        engine = analyzer._get_engine()
+        assert engine.options["UCI_LimitStrength"].default is False
+
+        # 4. Bot at Max strength (elo=None)
+        bmax = analyzer.play_bot_move(chess.STARTING_FEN, elo=None)
+        assert bmax["game_over"] is False
+
+        # 5. apply_sandbox_move with bot_reply=True & illegal move handling
+        sb = analyzer.apply_sandbox_move(chess.STARTING_FEN, "e4", bot_reply=True, bot_elo=800)
+        assert sb["legal"] is True
+        assert sb["move_san"] == "e4"
+        assert sb["bot_reply"] is not None
+        assert sb["bot_reply"]["bot_move_san"]
+
+        bad = analyzer.apply_sandbox_move(chess.STARTING_FEN, "e5", bot_reply=False)
+        assert bad["legal"] is False
+    finally:
+        analyzer.close()

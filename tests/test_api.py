@@ -81,3 +81,24 @@ def test_api_end_to_end(monkeypatch, tmp_path):
         )
         assert ask.status_code == 200
         assert ask.json()["what_if"]["candidate_san"] == "Be2"
+
+        # 7. Position eval + Sandbox move + Bot move endpoints
+        pe = client.post("/api/position-eval", json={"fen": fen_ply10, "depth": 10, "multipv": 3})
+        assert pe.status_code == 200
+        assert len(pe.json()["lines"]) == 3
+
+        sbm = client.post(
+            "/api/sandbox/move",
+            json={"fen": fen_ply10, "move": "Be2", "bot_reply": True, "bot_elo": 800},
+        )
+        assert sbm.status_code == 200
+        assert sbm.json()["legal"] is True
+        assert sbm.json()["move_san"] == "Be2"
+        assert sbm.json()["bot_reply"]["bot_move_san"]
+
+        bot_only = client.post(
+            "/api/sandbox/bot-move",
+            json={"fen": sbm.json()["bot_reply"]["fen_after"], "elo": 1500},
+        )
+        assert bot_only.status_code == 200
+        assert bot_only.json()["bot_move_san"]

@@ -3,6 +3,7 @@ from __future__ import annotations
 import atexit
 import hashlib
 import math
+import random
 import threading
 from typing import Any, Callable
 
@@ -97,6 +98,7 @@ class StockfishAnalyzer:
         self._lock = threading.Lock()
         self._engine: chess.engine.SimpleEngine | None = None
         self._engine_path: str | None = None
+        self._pos_cache: dict[tuple[str, int, int], dict[str, Any]] = {}
         atexit.register(self.close)
 
     def _get_engine(self) -> chess.engine.SimpleEngine:
@@ -544,6 +546,199 @@ class StockfishAnalyzer:
             "best_line_san": best_line_san,
             "actual_move_uci": actual_move_uci,
             "facts": facts,
+        }
+
+    def evaluate_position(
+        self, fen: str, depth: int = 14, multipv: int = 3
+    ) -> dict[str, Any]:
+        board = chess.Board(fen)
+        bounded_depth = max(6, min(20, depth))
+        bounded_pv = max(1, min(5, multipv))
+        cache_key = (board.fen(), bounded_depth, bounded_pv)
+        if cache_key in self._pos_cache:
+            return self._pos_cache[cache_key]
+
+        if board.is_game_over():
+            outcome = board.outcome()
+            if board.is_checkmate():
+                winner = "White" if board.turn == chess.BLACK else "Black"
+                outcome_text = f"Checkmate — {winner} wins"
+                cp = 10000 if board.turn == chess.BLACK else -10000
+                mate = 0
+            elif board.is_stalemate():
+                outcome_text = "Draw by stalemate"
+                cp, mate = 0, None
+            elif outcome is not None:
+                outcome_text = f"Game over ({outcome.termination.name.replace('_', ' ').title()})"
+                cp, mate = 0, None
+            else:
+                outcome_text = "Game over"
+                cp, mate = 0, None
+            result = {
+                "fen": board.fen(),
+                "turn": "white" if board.turn == chess.WHITE else "black",
+                "eval_cp": cp,
+                "mate": mate,
+                "win_prob_white": round(win_prob_white(cp, mate, board), 2),
+                "lines": [],
+                "is_game_over": True,
+                "outcome_text": outcome_text,
+            }
+            return result
+
+        with self._lock:
+            engine = self._get_engine()
+            multi = self._analyse_position(
+                engine, board, depth=bounded_depth, multipv=bounded_pv, time_limit=0.6
+            )
+
+        lines: list[dict[str, Any]] = []
+        for rank_i, line in enumerate(multi, start=1):
+            if not line["pv"]:
+                continue
+            lsan, luci = _pv_to_san(board, line["pv"], max_plies=6)
+            lines.append(
+                {
+                    "rank": rank_i,
+                    "move_san": lsan[0],
+                    "move_uci": luci[0],
+                    "eval_cp": line["cp"],
+                    "mate": line["mate"],
+                    "line_san": lsan,
+                    "line_uci": luci,
+                }
+            )
+
+        top = multi[0] if multi else {"cp": 0, "mate": None}
+        result = {
+            "fen": board.fen(),
+            "turn": "white" if board.turn == chess.WHITE else "black",
+            "eval_cp": top["cp"],
+            "mate": top["mate"],
+            "win_prob_white": round(win_prob_white(top["cp"], top["mate"], board), 2),
+            "lines": lines,
+            "is_game_over": False,
+            "outcome_text": None,
+        }
+        if len(self._pos_cache) >= 500:
+            self._pos_cache.pop(next(iter(self._pos_cache)))
+        self._pos_cache[cache_key] = result
+        return result
+
+    def play_bot_move(self, fen: str, elo: int | None = 1000) -> dict[str, Any]:
+        board = chess.Board(fen)
+        if board.is_game_over():
+            ev = self.evaluate_position(board.fen())
+            return {
+                "game_over": True,
+                "outcome_text": ev["outcome_text"],
+                "eval_after": ev,
+            }
+
+        chosen: chess.Move | None = None
+        with self._lock:
+            engine = self._get_engine()
+            if elo is None or elo >= 3200:
+                res = engine.play(board, chess.engine.Limit(depth=14, time=0.4))
+                chosen = res.move
+            elif elo >= 1320:
+                try:
+                    engine.configure({"UCI_LimitStrength": True, "UCI_Elo": int(elo)})
+                    res = engine.play(board, chess.engine.Limit(depth=12, time=0.25))
+                    chosen = res.move
+                finally:
+                    engine.configure({"UCI_LimitStrength": False})
+            else:
+                legal_count = board.legal_moves.count()
+                multi = self._analyse_position(
+                    engine, board, depth=6, multipv=min(6, max(1, legal_count)), time_limit=0.15
+                )
+                candidates: list[tuple[chess.Move, int, int | None]] = []
+                for line in multi:
+                    pv = line.get("pv") or []
+                    if not pv:
+                        continue
+                    cp_w = line["cp"] if line["cp"] is not None else 0
+                    mate_w = line["mate"]
+                    score_mover = cp_w if board.turn == chess.WHITE else -cp_w
+                    mate_mover = (
+                        mate_w
+                        if mate_w is None
+                        else (mate_w if board.turn == chess.WHITE else -mate_w)
+                    )
+                    candidates.append((pv[0], score_mover, mate_mover))
+
+                if candidates:
+                    non_mate1 = [c for c in candidates if c[2] != -1]
+                    pool = non_mate1 if (elo >= 900 and non_mate1) else candidates
+                    best_score = max(c[1] for c in pool)
+                    clamped_elo = max(400, min(1319, int(elo)))
+                    temp = 260.0 - ((clamped_elo - 400) / 920.0) * 215.0
+                    weights = [
+                        math.exp(-max(0, best_score - c[1]) / max(20.0, temp))
+                        for c in pool
+                    ]
+                    chosen = random.choices([c[0] for c in pool], weights=weights, k=1)[0]
+
+        if chosen is None or chosen not in board.legal_moves:
+            chosen = next(iter(board.legal_moves))
+
+        bot_san = board.san(chosen)
+        board_after = board.copy(stack=False)
+        board_after.push(chosen)
+        eval_after = self.evaluate_position(board_after.fen(), depth=14, multipv=3)
+
+        return {
+            "game_over": False,
+            "bot_move_san": bot_san,
+            "bot_move_uci": chosen.uci(),
+            "fen_after": board_after.fen(),
+            "elo_used": elo,
+            "eval_after": eval_after,
+        }
+
+    def apply_sandbox_move(
+        self,
+        fen: str,
+        move_str: str,
+        bot_reply: bool = False,
+        bot_elo: int | None = 1000,
+    ) -> dict[str, Any]:
+        board = chess.Board(fen)
+        raw = (move_str or "").strip()
+        move: chess.Move | None = None
+        try:
+            move = board.parse_san(raw)
+        except ValueError:
+            try:
+                cand = chess.Move.from_uci(raw)
+                if cand in board.legal_moves:
+                    move = cand
+            except ValueError:
+                move = None
+
+        if move is None or move not in board.legal_moves:
+            return {
+                "legal": False,
+                "error": f"'{move_str}' is not a legal move in this position.",
+            }
+
+        move_san = board.san(move)
+        board_after = board.copy(stack=False)
+        board_after.push(move)
+        eval_after = self.evaluate_position(board_after.fen(), depth=14, multipv=3)
+
+        reply_data: dict[str, Any] | None = None
+        if bot_reply and not board_after.is_game_over():
+            reply_data = self.play_bot_move(board_after.fen(), elo=bot_elo)
+
+        return {
+            "legal": True,
+            "move_san": move_san,
+            "move_uci": move.uci(),
+            "fen_after": board_after.fen(),
+            "eval_after": eval_after,
+            "bot_reply": reply_data,
         }
 
 

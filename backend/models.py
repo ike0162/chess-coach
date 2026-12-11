@@ -183,3 +183,21 @@ class SettingsUpdate(BaseModel):
     openrouter_api_key: str | None = None
     openrouter_model: str | None = None
     stockfish_depth: int | None = None
+
+
+class PositionEvalRequest(BaseModel):
+    fen: str
+    depth: int = 14
+    multipv: int = 3
+
+
+class SandboxMoveRequest(BaseModel):
+    fen: str
+    move: str
+    bot_reply: bool = False
+    bot_elo: int | None = 1000
+
+
+class BotMoveRequest(BaseModel):
+    fen: str
+    elo: int | None = 1000

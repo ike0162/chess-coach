@@ -39,7 +39,7 @@
   </div>
 
   <main class="workspace">
-    <!-- Left Column: Eval Bar + Board + Controls + Chart -->
+    <!-- Left Column: Eval Bar + Always-Interactive Board + Sandbox & Bot Controls + Chart -->
     <section class="board-column">
       <div class="player-bar" id="top-player-bar">
         <div class="player-meta">
@@ -58,10 +58,6 @@
 
         <div class="board-stage">
           <div id="chessboard" class="chessboard"></div>
-          <div id="whatif-banner" class="whatif-banner hidden">
-            <span>What-If Mode: click a piece and target square to test an alternative move</span>
-            <button id="exit-whatif-btn" class="btn btn-xs">Done</button>
-          </div>
         </div>
       </div>
 
@@ -82,7 +78,46 @@
           <button id="btn-last" class="btn btn-icon" title="End (End)">&gt;|</button>
           <button id="btn-flip" class="btn btn-secondary" title="Flip Board (F)">Flip</button>
         </div>
-        <button id="btn-whatif" class="btn btn-accent">Try What-If Move</button>
+
+        <div class="bot-controls">
+          <label class="bot-toggle" title="Computer replies automatically when you move pieces on the board">
+            <input type="checkbox" id="bot-autoreply" />
+            <span>Auto-Reply</span>
+          </label>
+          <select id="bot-elo-select" aria-label="Bot Elo" title="Computer Bot Strength">
+            <option value="400">Bot 400</option>
+            <option value="600">Bot 600</option>
+            <option value="800">Bot 800</option>
+            <option value="1000" selected>Bot 1000</option>
+            <option value="1200">Bot 1200</option>
+            <option value="1500">Bot 1500</option>
+            <option value="1800">Bot 1800</option>
+            <option value="2200">Bot 2200</option>
+            <option value="max">Bot Max</option>
+          </select>
+          <button id="btn-bot-move" class="btn btn-accent btn-xs" title="Have the bot play the next move">Bot Move</button>
+        </div>
+      </div>
+
+      <!-- Sandbox Branch Bar (shown whenever user moves pieces off the game line) -->
+      <div id="sandbox-bar" class="sandbox-bar hidden">
+        <div class="sandbox-line-wrap">
+          <span class="sandbox-badge">SANDBOX</span>
+          <span id="sandbox-line" class="sandbox-line"></span>
+        </div>
+        <div class="sandbox-actions">
+          <button id="btn-sandbox-undo" class="btn btn-xs btn-secondary">Undo</button>
+          <button id="btn-sandbox-explain" class="btn btn-xs btn-primary">Explain Move</button>
+          <button id="btn-sandbox-exit" class="btn btn-xs btn-danger">Back to Game</button>
+        </div>
+      </div>
+
+      <div id="sandbox-explain-card" class="whatif-card hidden">
+        <div class="whatif-card-header">
+          <strong id="sandbox-explain-title">Sandbox Move Analysis</strong>
+          <button id="close-sandbox-explain" class="btn btn-xs btn-secondary">Close</button>
+        </div>
+        <p id="sandbox-explain-text"></p>
       </div>
 
       <div id="variation-bar" class="variation-bar hidden">
@@ -100,7 +135,7 @@
 
       <div class="chart-card">
         <div class="chart-header">
-          <span>Win Probability Graph</span>
+          <span>Win Probability Graph (drag or click pieces anytime to test ideas)</span>
           <span class="chart-legend">
             <i class="dot blunder"></i>Blunder
             <i class="dot mistake"></i>Mistake
@@ -111,11 +146,11 @@
       </div>
     </section>
 
-    <!-- Right Column: Coach / Moves / Summary -->
+    <!-- Right Column: Moves (Chesskit-style) / Coach / Summary -->
     <section class="panel-column">
       <div class="tabs">
-        <button class="tab active" data-tab="coach">Coach</button>
-        <button class="tab" data-tab="moves">Moves</button>
+        <button class="tab active" data-tab="moves">Moves</button>
+        <button class="tab" data-tab="coach">Coach</button>
         <button class="tab" data-tab="summary">Summary</button>
       </div>
 
@@ -124,8 +159,8 @@
         <h2>Ready to review your games</h2>
         <p>
           Fetch your recent games from <strong>Chess.com</strong> or <strong>Lichess</strong> above,
-          paste a PGN, or try a built-in sample game to see how Stockfish + Meta Muse Ember 1.1
-          explain mistakes in plain English.
+          paste a PGN, or try a built-in sample game. You can also drag or click pieces on the board
+          at any time to explore lines and play against an adjustable-Elo Stockfish bot.
         </p>
         <div class="empty-actions">
           <button id="load-sample-btn" class="btn btn-primary">Analyze Sample Game</button>
@@ -133,7 +168,65 @@
         </div>
       </div>
 
-      <!-- Coach Tab -->
+      <!-- Moves Tab (Chesskit-inspired move-by-move + Coach Insight + Top 3 Lines) -->
+      <div id="tab-moves" class="tab-pane hidden">
+        <div class="ck-top-grid">
+          <!-- Left: Accuracy, Rating, Opening, Verdict & Compact Coach Insight -->
+          <div class="ck-overview-card">
+            <div class="ck-metrics-grid">
+              <div class="ck-metric-row">
+                <span class="ck-metric-val white-pill" id="moves-white-acc">—</span>
+                <span class="ck-metric-label">Accuracy</span>
+                <span class="ck-metric-val black-pill" id="moves-black-acc">—</span>
+              </div>
+              <div class="ck-metric-row">
+                <span class="ck-metric-val white-pill" id="moves-white-rating">—</span>
+                <span class="ck-metric-label">Game Rating</span>
+                <span class="ck-metric-val black-pill" id="moves-black-rating">—</span>
+              </div>
+            </div>
+
+            <div id="ck-opening" class="ck-opening"></div>
+            <div id="ck-verdict" class="ck-verdict">Select or step through a move to see its evaluation.</div>
+
+            <div id="ck-coach-snippet" class="ck-coach-snippet hidden">
+              <div class="ck-snippet-head">
+                <span class="ck-snippet-tag" id="ck-snippet-mode">Coach Insight</span>
+                <button id="btn-open-full-coach" class="btn btn-xs btn-secondary">Full Coach &amp; Chat &rarr;</button>
+              </div>
+              <strong id="ck-snippet-title"></strong>
+              <p id="ck-snippet-body"></p>
+            </div>
+          </div>
+
+          <!-- Right: Live Top 3 Engine Lines -->
+          <div class="ck-lines-card">
+            <div class="ck-lines-header">
+              <span>Top Engine Lines</span>
+              <span id="ck-lines-status" class="muted"></span>
+            </div>
+            <div id="ck-lines-list" class="ck-lines-list">
+              <p class="muted">Waiting for position...</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="ck-bottom-grid">
+          <div class="ck-moves-wrap">
+            <div id="moves-list" class="moves-list"></div>
+          </div>
+          <div class="ck-breakdown-wrap">
+            <div class="ck-breakdown-head">
+              <span id="bd-white-name">White</span>
+              <span>Moves</span>
+              <span id="bd-black-name">Black</span>
+            </div>
+            <div id="ck-breakdown-rows" class="ck-breakdown-rows"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Dedicated Coach Tab -->
       <div id="tab-coach" class="tab-pane hidden">
         <div class="critical-nav">
           <div class="critical-controls">
@@ -186,16 +279,8 @@
           </details>
         </div>
 
-        <div id="whatif-card" class="whatif-card hidden">
-          <div class="whatif-card-header">
-            <strong id="whatif-title">What-If Result</strong>
-            <button id="close-whatif-card" class="btn btn-xs btn-secondary">Clear</button>
-          </div>
-          <p id="whatif-text"></p>
-        </div>
-
         <div class="ask-box">
-          <div class="ask-header">Ask the Coach (or test "What if I played Bg5?")</div>
+          <div class="ask-header">Ask the Coach (uses current board or Sandbox position — e.g. "What if I played Bg5?")</div>
           <div id="ask-thread" class="ask-thread"></div>
           <form id="ask-form" class="ask-form">
             <input
@@ -206,21 +291,6 @@
             <button type="submit" class="btn btn-primary">Ask</button>
           </form>
         </div>
-      </div>
-
-      <!-- Moves Tab -->
-      <div id="tab-moves" class="tab-pane hidden">
-        <div class="accuracy-grid">
-          <div class="acc-box">
-            <span class="acc-label">White Accuracy</span>
-            <strong id="moves-white-acc">—</strong>
-          </div>
-          <div class="acc-box">
-            <span class="acc-label">Black Accuracy</span>
-            <strong id="moves-black-acc">—</strong>
-          </div>
-        </div>
-        <div id="moves-list" class="moves-list"></div>
       </div>
 
       <!-- Summary Tab -->

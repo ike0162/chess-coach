@@ -40,13 +40,19 @@ export class ChessBoardView {
     this.flipped = false;
     this.lastMove = null; // { from, to }
     this.arrows = []; // [{ uci, color }]
-    this.interactive = false;
+    this.interactive = true;
     this.selectedSquare = null;
+    this.dragFromSquare = null;
     this.render();
   }
 
   setState({ fen, flipped, lastMove, arrows, interactive } = {}) {
-    if (fen !== undefined) this.fen = fen;
+    if (fen !== undefined) {
+      if (fen !== this.fen) {
+        this.selectedSquare = null;
+      }
+      this.fen = fen;
+    }
     if (flipped !== undefined) this.flipped = flipped;
     if (lastMove !== undefined) this.lastMove = lastMove;
     if (arrows !== undefined) this.arrows = arrows;
@@ -62,6 +68,26 @@ export class ChessBoardView {
     const { turn } = parseFenBoard(this.fen);
     const isWhitePiece = pieceChar === pieceChar.toUpperCase();
     return (turn === "white" && isWhitePiece) || (turn === "black" && !isWhitePiece);
+  }
+
+  _emitMove(fromSq, toSq) {
+    if (!fromSq || !toSq || fromSq === toSq) return;
+    const { grid, turn } = parseFenBoard(this.fen);
+    const fromCol = FILES.indexOf(fromSq[0]);
+    const fromRow = 8 - Number(fromSq[1]);
+    const movingPiece = grid[fromRow]?.[fromCol];
+
+    let promo = "";
+    if (
+      (movingPiece === "P" && toSq[1] === "8" && turn === "white") ||
+      (movingPiece === "p" && toSq[1] === "1" && turn === "black")
+    ) {
+      promo = "q";
+    }
+    this.selectedSquare = null;
+    this.dragFromSquare = null;
+    this.render();
+    this.onSquareMove(`${fromSq}${toSq}${promo}`);
   }
 
   _handleSquareClick(sqName, pieceChar) {
@@ -81,30 +107,13 @@ export class ChessBoardView {
       return;
     }
 
-    // Clicking another own piece switches selection
     if (this._isTurnPiece(pieceChar)) {
       this.selectedSquare = sqName;
       this.render();
       return;
     }
 
-    const fromSq = this.selectedSquare;
-    const { grid, turn } = parseFenBoard(this.fen);
-    const fromCol = FILES.indexOf(fromSq[0]);
-    const fromRow = 8 - Number(fromSq[1]);
-    const movingPiece = grid[fromRow]?.[fromCol];
-
-    let promo = "";
-    if (
-      (movingPiece === "P" && sqName[1] === "8" && turn === "white") ||
-      (movingPiece === "p" && sqName[1] === "1" && turn === "black")
-    ) {
-      promo = "q";
-    }
-
-    this.selectedSquare = null;
-    this.render();
-    this.onSquareMove(`${fromSq}${sqName}${promo}`);
+    this._emitMove(this.selectedSquare, sqName);
   }
 
   render() {
@@ -153,8 +162,42 @@ export class ChessBoardView {
           const pieceEl = document.createElement("div");
           pieceEl.className = "piece";
           pieceEl.innerHTML = PIECE_SVGS[pieceChar];
+          if (this.interactive && this._isTurnPiece(pieceChar)) {
+            pieceEl.draggable = true;
+            pieceEl.classList.add("movable-piece");
+            pieceEl.addEventListener("dragstart", (e) => {
+              this.dragFromSquare = sqName;
+              this.selectedSquare = sqName;
+              if (e.dataTransfer) {
+                e.dataTransfer.setData("text/plain", sqName);
+                e.dataTransfer.effectAllowed = "move";
+              }
+            });
+            pieceEl.addEventListener("dragend", () => {
+              this.dragFromSquare = null;
+              gridEl.querySelectorAll(".drag-over").forEach((el) => el.classList.remove("drag-over"));
+            });
+          }
           sqEl.appendChild(pieceEl);
         }
+
+        sqEl.addEventListener("dragover", (e) => {
+          if (!this.interactive || !this.dragFromSquare) return;
+          e.preventDefault();
+          sqEl.classList.add("drag-over");
+        });
+        sqEl.addEventListener("dragleave", () => {
+          sqEl.classList.remove("drag-over");
+        });
+        sqEl.addEventListener("drop", (e) => {
+          if (!this.interactive) return;
+          e.preventDefault();
+          sqEl.classList.remove("drag-over");
+          const fromSq = this.dragFromSquare || e.dataTransfer?.getData("text/plain");
+          if (fromSq && fromSq !== sqName) {
+            this._emitMove(fromSq, sqName);
+          }
+        });
 
         sqEl.addEventListener("click", () => this._handleSquareClick(sqName, pieceChar));
         gridEl.appendChild(sqEl);
@@ -195,7 +238,6 @@ export class ChessBoardView {
         const dx = p2.x - p1.x;
         const dy = p2.y - p1.y;
         const dist = Math.hypot(dx, dy) || 1;
-        // Shorten tip slightly so arrowhead sits inside destination square
         const endX = p2.x - (dx / dist) * 18;
         const endY = p2.y - (dy / dist) * 18;
 
