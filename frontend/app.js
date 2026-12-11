@@ -157,6 +157,8 @@ const els = {
   btnNext: document.getElementById("btn-next"),
   btnLast: document.getElementById("btn-last"),
   btnFlip: document.getElementById("btn-flip"),
+  btnDrawMode: document.getElementById("btn-draw-mode"),
+  btnClearDraw: document.getElementById("btn-clear-draw"),
   turnPill: document.getElementById("turn-pill"),
   botAutoreply: document.getElementById("bot-autoreply"),
   botEloSelect: document.getElementById("bot-elo-select"),
@@ -243,6 +245,9 @@ const els = {
 
 const boardView = new ChessBoardView(els.boardContainer, {
   onSquareMove: handleBoardMove,
+  onAnnotationsChange: (hasAny) => {
+    els.btnClearDraw.classList.toggle("hidden", !hasAny);
+  },
 });
 
 async function apiJson(url, options = {}) {
@@ -766,6 +771,7 @@ function goToPly(newPly) {
   state.variation = null;
   state.sandbox = null;
   state.chatHistory = [];
+  boardView.clearAnnotations();
   els.askThread.innerHTML = "";
   els.sandboxExplainCard.classList.add("hidden");
 
@@ -1206,6 +1212,16 @@ els.btnFlip.addEventListener("click", () => {
   renderBoardAndVariation();
 });
 
+function toggleDrawMode(forceState = null) {
+  const next = forceState === null ? !boardView.drawMode : Boolean(forceState);
+  boardView.setDrawMode(next);
+  els.btnDrawMode.classList.toggle("btn-draw-active", next);
+  els.btnDrawMode.textContent = next ? "Drawing (D)" : "Draw (D)";
+}
+
+els.btnDrawMode.addEventListener("click", () => toggleDrawMode());
+els.btnClearDraw.addEventListener("click", () => boardView.clearAnnotations());
+
 function retryCurrentMove() {
   const move = getCurrentMove();
   if (!move) return;
@@ -1325,6 +1341,11 @@ document.addEventListener("keydown", (e) => {
     goToPly(state.review?.moves.length || 0);
   } else if (e.key === "f" || e.key === "F") {
     els.btnFlip.click();
+  } else if (e.key === "d" || e.key === "D") {
+    toggleDrawMode();
+  } else if (e.key === "Escape") {
+    if (boardView.drawMode) toggleDrawMode(false);
+    boardView.clearAnnotations();
   }
 });
 
