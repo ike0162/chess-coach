@@ -4,7 +4,7 @@ import chess
 import pytest
 
 from backend.config import settings
-from backend.engine import StockfishAnalyzer, move_accuracy, win_prob_white
+from backend.engine import StockfishAnalyzer, _is_piece_sacrifice, classify_move, move_accuracy, win_prob_white
 
 SAMPLE_BLUNDER_PGN = """[Event "Test Blunder Game"]
 [Site "Local"]
@@ -88,5 +88,70 @@ def test_sandbox_evaluate_and_adjustable_elo_bot():
 
         bad = analyzer.apply_sandbox_move(chess.STARTING_FEN, "e5", bot_reply=False)
         assert bad["legal"] is False
+    finally:
+        analyzer.close()
+
+
+def test_brilliant_and_great_classification_logic():
+    # Brilliant: sound sacrifice after ply 6
+    cls_bril = classify_move(
+        played_uci="d1b8",
+        best_uci="d1b8",
+        win_loss=0.0,
+        mover_wp_before=85.0,
+        mover_wp_after=85.0,
+        had_mate_before=True,
+        has_mate_after=True,
+        ply=31,
+        eval_before_cp=800,
+        is_sacrifice=True,
+        second_best_wp_gap=20.0,
+    )
+    assert cls_bril == "Brilliant"
+
+    # Great: only good move (large gap to 2nd best) without sacrifice
+    cls_great = classify_move(
+        played_uci="e4e5",
+        best_uci="e4e5",
+        win_loss=0.0,
+        mover_wp_before=65.0,
+        mover_wp_after=65.0,
+        had_mate_before=False,
+        has_mate_after=False,
+        ply=14,
+        eval_before_cp=80,
+        is_sacrifice=False,
+        second_best_wp_gap=18.5,
+    )
+    assert cls_great == "Great"
+
+    # Sacrifice detector on Morphy's 16. Qb8+ Nxb8 (after 15. Bxd7+ Nxd7)
+    opera_qb8 = chess.Board("4kb1r/p2n1ppp/4q3/4p1B1/4P3/1Q6/PPP2PPP/2KR4 w k - 0 16")
+    mv = chess.Move.from_uci("b3b8")
+    b_after = opera_qb8.copy()
+    b_after.push(mv)
+    assert _is_piece_sacrifice(opera_qb8, b_after, mv) is True
+
+
+@pytest.mark.skipif(not settings.stockfish_path, reason="Stockfish binary not installed")
+def test_phase_stats_and_rating_estimates_populated():
+    opera_pgn = """[Event "Paris Opera"]
+[White "Paul Morphy"]
+[Black "Duke Karl"]
+[WhiteElo "2600"]
+[BlackElo "1950"]
+[Result "1-0"]
+
+1. e4 e5 2. Nf3 d6 3. d4 Bg4 4. dxe5 Bxf3 5. Qxf3 dxe5 6. Bc4 Nf6 7. Qb3 Qe7 8. Nc3 c6 9. Bg5 b5 10. Nxb5 cxb5 11. Bxb5+ Nbd7 12. O-O-O Rd8 13. Rxd7 Rxd7 14. Rd1 Qe6 15. Bxd7+ Nxd7 16. Qb8+ Nxb8 17. Rd8# 1-0"""
+    analyzer = StockfishAnalyzer()
+    try:
+        review = analyzer.analyze_game(opera_pgn, player_username="Paul Morphy", depth=10)
+        assert review.white_rating_est is not None and 200 <= review.white_rating_est <= 2800
+        assert review.black_rating_est is not None and 200 <= review.black_rating_est <= 2800
+        assert "white" in review.phase_stats and "black" in review.phase_stats
+        for phase in ("opening", "middlegame", "endgame"):
+            assert phase in review.phase_stats["white"]
+            assert phase in review.phase_stats["black"]
+        assert any(m.classification in ("Brilliant", "Great", "Best") for m in review.moves)
     finally:
         analyzer.close()

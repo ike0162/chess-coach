@@ -5,6 +5,8 @@ from pydantic import BaseModel, Field
 
 
 Classification = Literal[
+    "Brilliant",
+    "Great",
     "Book",
     "Best",
     "Excellent",
@@ -76,6 +78,9 @@ class GameReview(BaseModel):
     player_color: Literal["white", "black"] | None = None
     white_accuracy: float
     black_accuracy: float
+    white_rating_est: int | None = None
+    black_rating_est: int | None = None
+    phase_stats: dict[str, Any] = Field(default_factory=dict)
     critical_plies: list[int] = Field(default_factory=list)
     moves: list[MoveAnalysis] = Field(default_factory=list)
     summary: dict[str, Any] | None = None

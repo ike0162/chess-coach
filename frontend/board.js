@@ -1,4 +1,4 @@
-import { PIECE_SVGS } from "/static/pieces.js";
+import { PIECE_SVGS } from "/static/pieces.js?v=3";
 
 const FILES = ["a", "b", "c", "d", "e", "f", "g", "h"];
 
@@ -21,21 +21,29 @@ export function parseFenBoard(fen) {
   return { grid, turn };
 }
 
-function squareToCoords(sq, flipped) {
+function squareToDisplayPos(sq, flipped) {
   const fileIdx = FILES.indexOf(sq[0]);
   const rankNum = Number(sq[1]);
-  const row = flipped ? rankNum - 1 : 8 - rankNum;
-  const col = flipped ? 7 - fileIdx : fileIdx;
+  const displayRow = flipped ? rankNum - 1 : 8 - rankNum;
+  const displayCol = flipped ? 7 - fileIdx : fileIdx;
+  return { displayRow, displayCol };
+}
+
+function squareToCoords(sq, flipped) {
+  const { displayRow, displayCol } = squareToDisplayPos(sq, flipped);
   return {
-    x: col * 100 + 50,
-    y: row * 100 + 50,
+    x: displayCol * 100 + 50,
+    y: displayRow * 100 + 50,
   };
 }
 
 function hexToRgba(hex, alpha) {
-  if (hex === "#ef4444") return `rgba(239, 68, 68, ${alpha})`;
-  if (hex === "#22c55e") return `rgba(34, 197, 94, ${alpha})`;
-  if (hex === "#38bdf8") return `rgba(56, 189, 248, ${alpha})`;
+  if (typeof hex === "string" && /^#[0-9a-fA-F]{6}$/.test(hex)) {
+    const r = parseInt(hex.slice(1, 3), 16);
+    const g = parseInt(hex.slice(3, 5), 16);
+    const b = parseInt(hex.slice(5, 7), 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
   return `rgba(245, 158, 11, ${alpha})`;
 }
 
@@ -48,12 +56,16 @@ export class ChessBoardView {
     this.flipped = false;
     this.lastMove = null; // { from, to }
     this.arrows = []; // engine arrows: [{ uci, color }]
+    this.badge = null; // { square, classification, iconSvg, bgColor }
+    this.hintSquare = null; // e.g. "e2"
+    this.highlights = []; // coach highlights: [{ square, color, opacity? }]
     this.userArrows = []; // planning arrows: [{ uci, color }]
     this.userHighlights = new Map(); // square -> color
     this.drawMode = false;
     this.drawClickStart = null;
     this.drawDrag = null; // { fromSq, currentSq, color, button }
     this._suppressNextClick = false;
+    this._pendingAnimation = null;
     this.interactive = true;
     this.selectedSquare = null;
     this.dragFromSquare = null;
@@ -221,9 +233,10 @@ export class ChessBoardView {
     if (hadAny) this.render();
   }
 
-  setState({ fen, flipped, lastMove, arrows, interactive } = {}) {
+  setState({ fen, flipped, lastMove, arrows, badge, hintSquare, highlights, interactive, animate = false } = {}) {
+    const fenChanged = fen !== undefined && fen !== this.fen;
     if (fen !== undefined) {
-      if (fen !== this.fen) {
+      if (fenChanged) {
         this.selectedSquare = null;
       }
       this.fen = fen;
@@ -231,9 +244,19 @@ export class ChessBoardView {
     if (flipped !== undefined) this.flipped = flipped;
     if (lastMove !== undefined) this.lastMove = lastMove;
     if (arrows !== undefined) this.arrows = arrows;
+    if (badge !== undefined) this.badge = badge;
+    if (hintSquare !== undefined) this.hintSquare = hintSquare;
+    if (highlights !== undefined) this.highlights = highlights;
     if (interactive !== undefined) {
       this.interactive = interactive;
       if (!interactive) this.selectedSquare = null;
+    }
+
+    const effectiveLastMove = lastMove !== undefined ? lastMove : this.lastMove;
+    if (animate && fenChanged && effectiveLastMove?.from && effectiveLastMove?.to) {
+      this._pendingAnimation = { from: effectiveLastMove.from, to: effectiveLastMove.to };
+    } else {
+      this._pendingAnimation = null;
     }
     this.render();
   }
@@ -349,21 +372,46 @@ export class ChessBoardView {
       const p2 = squareToCoords(toSq, this.flipped);
       const dx = p2.x - p1.x;
       const dy = p2.y - p1.y;
-      const dist = Math.hypot(dx, dy) || 1;
-      const endX = p2.x - (dx / dist) * 18;
-      const endY = p2.y - (dy / dist) * 18;
+      const absDx = Math.abs(dx);
+      const absDy = Math.abs(dy);
 
-      const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
-      line.setAttribute("x1", String(p1.x));
-      line.setAttribute("y1", String(p1.y));
-      line.setAttribute("x2", String(endX));
-      line.setAttribute("y2", String(endY));
-      line.setAttribute("stroke", a.color);
-      line.setAttribute("stroke-width", "14");
-      line.setAttribute("stroke-linecap", "round");
-      line.setAttribute("stroke-opacity", a.opacity);
-      line.setAttribute("marker-end", `url(#arrowhead-${idx})`);
-      svg.appendChild(line);
+      const isKnight = (absDx === 100 && absDy === 200) || (absDx === 200 && absDy === 100);
+      if (isKnight) {
+        // L-shaped Knight arrow matching Chess.com
+        const elbow = absDy === 200 ? { x: p1.x, y: p2.y } : { x: p2.x, y: p1.y };
+        const ex = p2.x - elbow.x;
+        const ey = p2.y - elbow.y;
+        const edist = Math.hypot(ex, ey) || 1;
+        const endX = p2.x - (ex / edist) * 18;
+        const endY = p2.y - (ey / edist) * 18;
+
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", `M ${p1.x} ${p1.y} L ${elbow.x} ${elbow.y} L ${endX} ${endY}`);
+        path.setAttribute("fill", "none");
+        path.setAttribute("stroke", a.color);
+        path.setAttribute("stroke-width", "14");
+        path.setAttribute("stroke-linecap", "round");
+        path.setAttribute("stroke-linejoin", "round");
+        path.setAttribute("stroke-opacity", a.opacity);
+        path.setAttribute("marker-end", `url(#arrowhead-${idx})`);
+        svg.appendChild(path);
+      } else {
+        const dist = Math.hypot(dx, dy) || 1;
+        const endX = p2.x - (dx / dist) * 18;
+        const endY = p2.y - (dy / dist) * 18;
+
+        const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+        line.setAttribute("x1", String(p1.x));
+        line.setAttribute("y1", String(p1.y));
+        line.setAttribute("x2", String(endX));
+        line.setAttribute("y2", String(endY));
+        line.setAttribute("stroke", a.color);
+        line.setAttribute("stroke-width", "14");
+        line.setAttribute("stroke-linecap", "round");
+        line.setAttribute("stroke-opacity", a.opacity);
+        line.setAttribute("marker-end", `url(#arrowhead-${idx})`);
+        svg.appendChild(line);
+      }
     });
 
     this.container.appendChild(svg);
@@ -399,6 +447,17 @@ export class ChessBoardView {
         }
         if (this.drawClickStart === sqName) {
           sqEl.classList.add("draw-origin");
+        }
+        if (this.hintSquare === sqName) {
+          sqEl.classList.add("retry-hint");
+        }
+
+        const coachHl = (this.highlights || []).find((h) => h.square === sqName);
+        if (coachHl) {
+          const chlEl = document.createElement("div");
+          chlEl.className = "coach-hl";
+          chlEl.style.background = hexToRgba(coachHl.color || "#81b64c", coachHl.opacity ?? 0.42);
+          sqEl.appendChild(chlEl);
         }
 
         const hlColor = this.userHighlights.get(sqName);
@@ -469,11 +528,66 @@ export class ChessBoardView {
         });
 
         sqEl.addEventListener("click", (e) => this._handleSquareClick(sqName, pieceChar, e));
+
+        if (this.badge && this.badge.square === sqName) {
+          const badgeEl = document.createElement("div");
+          badgeEl.className = "sq-cls-badge";
+          badgeEl.style.background = this.badge.bgColor || "#96bc4b";
+          badgeEl.title = this.badge.classification || "";
+          badgeEl.innerHTML = this.badge.iconSvg || "";
+          sqEl.appendChild(badgeEl);
+        }
+
         gridEl.appendChild(sqEl);
       }
     }
 
     this.container.appendChild(gridEl);
     this._renderArrowsOverlay();
+
+    if (this._pendingAnimation) {
+      const anim = this._pendingAnimation;
+      this._pendingAnimation = null;
+      this._runPieceGlide(gridEl, grid, anim.from, anim.to);
+    }
+  }
+
+  _runPieceGlide(gridEl, grid, fromSq, toSq) {
+    const sqW = this.container.clientWidth / 8;
+    const sqH = this.container.clientHeight / 8;
+    if (!sqW || !sqH) return;
+
+    const glideSquare = (fSq, tSq) => {
+      const targetCell = gridEl.querySelector(`[data-square="${tSq}"]`);
+      const pieceEl = targetCell?.querySelector(".piece");
+      if (!pieceEl) return;
+      const fromPos = squareToDisplayPos(fSq, this.flipped);
+      const toPos = squareToDisplayPos(tSq, this.flipped);
+      const dx = (fromPos.displayCol - toPos.displayCol) * sqW;
+      const dy = (fromPos.displayRow - toPos.displayRow) * sqH;
+      if (!dx && !dy) return;
+
+      pieceEl.style.transition = "none";
+      pieceEl.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+      pieceEl.style.zIndex = "6";
+      void pieceEl.offsetWidth;
+      pieceEl.style.transition = "transform 190ms cubic-bezier(0.22, 1, 0.36, 1)";
+      pieceEl.style.transform = "translate3d(0, 0, 0)";
+      setTimeout(() => {
+        pieceEl.style.zIndex = "";
+      }, 210);
+    };
+
+    glideSquare(fromSq, toSq);
+
+    // Also glide castling rook if King castled
+    const toCol = FILES.indexOf(toSq[0]);
+    const toRow = 8 - Number(toSq[1]);
+    const destPiece = grid[toRow]?.[toCol];
+    const movePair = `${fromSq}${toSq}`;
+    if (destPiece === "K" && movePair === "e1g1") glideSquare("h1", "f1");
+    else if (destPiece === "K" && movePair === "e1c1") glideSquare("a1", "d1");
+    else if (destPiece === "k" && movePair === "e8g8") glideSquare("h8", "f8");
+    else if (destPiece === "k" && movePair === "e8c8") glideSquare("a8", "d8");
   }
 }

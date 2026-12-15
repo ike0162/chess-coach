@@ -11,7 +11,7 @@ import chess
 import chess.engine
 import chess.pgn
 
-from backend.chess_facts import extract_move_facts
+from backend.chess_facts import PIECE_VALUES, extract_move_facts, see
 from backend.config import settings
 from backend.importers import parse_pgn
 from backend.models import EngineLine, GameReview, MoveAnalysis
@@ -38,6 +38,29 @@ def move_accuracy(win_loss: float) -> float:
     return round(max(0.0, min(100.0, val)), 1)
 
 
+def _is_piece_sacrifice(board_before: chess.Board, board_after: chess.Board, move: chess.Move) -> bool:
+    moving = board_before.piece_at(move.from_square)
+    if moving is None or moving.piece_type in (chess.PAWN, chess.KING):
+        return False
+
+    captured = board_before.piece_at(move.to_square)
+    captured_val = PIECE_VALUES.get(captured.piece_type, 0) if captured else 0
+    dest_see = see(board_after, move.to_square)
+    if dest_see - captured_val >= 2:
+        return True
+
+    mover = moving.color
+    for sq in chess.SQUARES:
+        if sq == move.to_square:
+            continue
+        p = board_after.piece_at(sq)
+        if p is None or p.color != mover or p.piece_type in (chess.PAWN, chess.KING):
+            continue
+        if see(board_before, sq) == 0 and see(board_after, sq) >= 3:
+            return True
+    return False
+
+
 def classify_move(
     played_uci: str,
     best_uci: str,
@@ -48,7 +71,33 @@ def classify_move(
     has_mate_after: bool,
     ply: int,
     eval_before_cp: int | None,
+    *,
+    is_sacrifice: bool = False,
+    second_best_wp_gap: float | None = None,
+    prev_opp_win_loss: float = 0.0,
 ) -> str:
+    if (
+        ply > 6
+        and win_loss <= 1.8
+        and is_sacrifice
+        and mover_wp_after >= 45.0
+        and mover_wp_before <= 90.0
+    ):
+        return "Brilliant"
+    if (
+        ply > 6
+        and win_loss <= 0.8
+        and second_best_wp_gap is not None
+        and (
+            second_best_wp_gap >= 16.0
+            or (
+                prev_opp_win_loss >= 15.0
+                and second_best_wp_gap >= 12.0
+                and mover_wp_after >= 60.0
+            )
+        )
+    ):
+        return "Great"
     if played_uci == best_uci or win_loss <= 0.6:
         if ply <= 6 and eval_before_cp is not None and abs(eval_before_cp) <= 120:
             return "Book"
@@ -68,6 +117,65 @@ def classify_move(
     if win_loss <= 20.0:
         return "Mistake"
     return "Blunder"
+
+
+def _phase_grade(accuracy: float | None) -> str | None:
+    if accuracy is None:
+        return None
+    if accuracy >= 92.0:
+        return "crown"
+    if accuracy >= 82.0:
+        return "thumbs_up"
+    if accuracy >= 70.0:
+        return "check"
+    if accuracy >= 58.0:
+        return "inaccuracy"
+    if accuracy >= 45.0:
+        return "mistake"
+    return "blunder"
+
+
+def _compute_phase_stats(moves: list[MoveAnalysis]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for color in ("white", "black"):
+        color_stats: dict[str, Any] = {}
+        for phase in ("opening", "middlegame", "endgame"):
+            bucket = [
+                m.accuracy
+                for m in moves
+                if m.color == color and (m.facts or {}).get("phase", "middlegame") == phase
+            ]
+            if bucket:
+                avg = round(sum(bucket) / len(bucket), 1)
+                color_stats[phase] = {
+                    "accuracy": avg,
+                    "count": len(bucket),
+                    "grade": _phase_grade(avg),
+                }
+            else:
+                color_stats[phase] = {
+                    "accuracy": None,
+                    "count": 0,
+                    "grade": None,
+                }
+        out[color] = color_stats
+    return out
+
+
+def _parse_elo(val: str | None) -> int | None:
+    if not val:
+        return None
+    try:
+        num = int(str(val).strip())
+        return num if 100 <= num <= 3500 else None
+    except ValueError:
+        return None
+
+
+def _estimate_game_rating(accuracy: float, own_elo: int | None, opp_elo: int | None) -> int:
+    base = opp_elo or own_elo or 1200
+    delta = round((accuracy - 75.0) * 18.0)
+    return max(200, min(2800, base + delta))
 
 
 def _extract_score(info: dict[str, Any]) -> tuple[int | None, int | None]:
@@ -210,6 +318,7 @@ class StockfishAnalyzer:
 
             # Build initial move list & identify moves needing deeper MultiPV pass
             prelim: list[dict[str, Any]] = []
+            prev_opp_win_loss = 0.0
             for idx, move in enumerate(mainline):
                 b_before = positions_before[idx]
                 b_after = all_boards[idx + 1]
@@ -235,6 +344,7 @@ class StockfishAnalyzer:
                 has_mate_after = post["mate"] is not None and (
                     (mover_is_white and post["mate"] > 0) or (not mover_is_white and post["mate"] < 0)
                 )
+                is_sac = _is_piece_sacrifice(b_before, b_after, move)
 
                 cls = classify_move(
                     played_uci=move.uci(),
@@ -246,6 +356,8 @@ class StockfishAnalyzer:
                     has_mate_after=has_mate_after,
                     ply=idx + 1,
                     eval_before_cp=pre["cp"],
+                    is_sacrifice=is_sac,
+                    prev_opp_win_loss=prev_opp_win_loss,
                 )
                 prelim.append(
                     {
@@ -259,8 +371,13 @@ class StockfishAnalyzer:
                         "wp_after_w": wp_after_w,
                         "win_loss": win_loss,
                         "cls": cls,
+                        "is_sac": is_sac,
+                        "had_mate_before": had_mate_before,
+                        "has_mate_after": has_mate_after,
+                        "prev_opp_win_loss": prev_opp_win_loss,
                     }
                 )
+                prev_opp_win_loss = win_loss
 
             # Pass 2: Deep MultiPV=3 on non-trivial errors + top swings
             pass2_indices = {
@@ -276,6 +393,29 @@ class StockfishAnalyzer:
                 )
                 pass2_indices = {p["idx"] for p in sorted_err[:14]}
 
+            # Sharp best moves (up to 6) for Brilliant/Great MultiPV=2 verification
+            sharp_candidates = [
+                p
+                for p in prelim
+                if p["idx"] not in pass2_indices
+                and (p["idx"] + 1) > 6
+                and p["win_loss"] <= 1.8
+                and (
+                    p["is_sac"]
+                    or p["prev_opp_win_loss"] >= 15.0
+                    or p["b_before"].is_capture(p["move"])
+                    or p["b_after"].is_check()
+                )
+            ]
+            sharp_candidates.sort(
+                key=lambda x: (
+                    0 if x["is_sac"] else 1,
+                    -x["prev_opp_win_loss"],
+                    x["win_loss"],
+                )
+            )
+            sharp_best_indices = {p["idx"] for p in sharp_candidates[:6]}
+
             deep_depth = min(20, target_depth + 2)
             sorted_p2 = sorted(pass2_indices)
             moves_out: list[MoveAnalysis] = []
@@ -289,10 +429,12 @@ class StockfishAnalyzer:
                 post = p["post"]
                 cls = p["cls"]
                 win_loss = p["win_loss"]
+                mover_is_white = b_before.turn == chess.WHITE
 
                 alternatives: list[EngineLine] = []
                 best_pv = pre["pv"]
                 refutation_pv = post["pv"]
+                second_best_wp_gap: float | None = None
 
                 if idx in pass2_indices:
                     if progress_cb:
@@ -308,6 +450,12 @@ class StockfishAnalyzer:
                     if multi and multi[0]["pv"]:
                         best_pv = multi[0]["pv"]
                         pre = multi[0]
+                    if len(multi) >= 2:
+                        wp1_w = win_prob_white(multi[0]["cp"], multi[0]["mate"], b_before)
+                        wp2_w = win_prob_white(multi[1]["cp"], multi[1]["mate"], b_before)
+                        wp1_m = wp1_w if mover_is_white else 100.0 - wp1_w
+                        wp2_m = wp2_w if mover_is_white else 100.0 - wp2_w
+                        second_best_wp_gap = max(0.0, wp1_m - wp2_m)
                     for rank_i, line in enumerate(multi, start=1):
                         if not line["pv"]:
                             continue
@@ -329,22 +477,65 @@ class StockfishAnalyzer:
                     if ref_res["pv"]:
                         refutation_pv = ref_res["pv"]
                         post = ref_res
+                elif idx in sharp_best_indices:
+                    multi = self._analyse_position(
+                        engine, b_before, depth=target_depth, multipv=2, time_limit=0.35
+                    )
+                    if multi and multi[0]["pv"]:
+                        best_pv = multi[0]["pv"]
+                        pre = multi[0]
+                    if len(multi) >= 2:
+                        wp1_w = win_prob_white(multi[0]["cp"], multi[0]["mate"], b_before)
+                        wp2_w = win_prob_white(multi[1]["cp"], multi[1]["mate"], b_before)
+                        wp1_m = wp1_w if mover_is_white else 100.0 - wp1_w
+                        wp2_m = wp2_w if mover_is_white else 100.0 - wp2_w
+                        second_best_wp_gap = max(0.0, wp1_m - wp2_m)
+                    for rank_i, line in enumerate(multi, start=1):
+                        if not line["pv"]:
+                            continue
+                        lsan, luci = _pv_to_san(b_before, line["pv"], max_plies=6)
+                        alternatives.append(
+                            EngineLine(
+                                rank=rank_i,
+                                move_san=lsan[0],
+                                move_uci=luci[0],
+                                eval_cp=line["cp"],
+                                mate=line["mate"],
+                                line_san=lsan,
+                                line_uci=luci,
+                            )
+                        )
 
                 best_move = best_pv[0] if best_pv else move
                 best_san = b_before.san(best_move)
                 best_line_san, best_line_uci = _pv_to_san(b_before, best_pv, max_plies=8)
                 ref_line_san, ref_line_uci = _pv_to_san(b_after, refutation_pv, max_plies=8)
 
-                # Recompute win_prob & accuracy after possible deep refinement
+                # Recompute win_prob, classification & accuracy after possible deep refinement
                 wp_before_w = win_prob_white(pre["cp"], pre["mate"], b_before)
                 wp_after_w = win_prob_white(post["cp"], post["mate"], b_after)
-                mover_is_white = b_before.turn == chess.WHITE
                 mover_wp_before = wp_before_w if mover_is_white else 100.0 - wp_before_w
                 mover_wp_after = wp_after_w if mover_is_white else 100.0 - wp_after_w
                 if move == best_move:
                     win_loss = 0.0
                 else:
                     win_loss = max(0.0, mover_wp_before - mover_wp_after)
+
+                if idx in sharp_best_indices:
+                    cls = classify_move(
+                        played_uci=move.uci(),
+                        best_uci=best_move.uci(),
+                        win_loss=win_loss,
+                        mover_wp_before=mover_wp_before,
+                        mover_wp_after=mover_wp_after,
+                        had_mate_before=p["had_mate_before"],
+                        has_mate_after=p["has_mate_after"],
+                        ply=idx + 1,
+                        eval_before_cp=pre["cp"],
+                        is_sacrifice=p["is_sac"],
+                        second_best_wp_gap=second_best_wp_gap,
+                        prev_opp_win_loss=p["prev_opp_win_loss"],
+                    )
 
                 alt_dicts = [a.model_dump() for a in alternatives]
                 facts = extract_move_facts(
@@ -392,7 +583,7 @@ class StockfishAnalyzer:
                     )
                 )
 
-        # Pick up to 8 Critical Moments
+        # Pick up to 8 Critical Moments (errors prioritized, plus up to 2 Brilliant/Great highlights)
         critical_candidates = [
             m
             for m in moves_out
@@ -406,7 +597,26 @@ class StockfishAnalyzer:
                 if m.classification in ("Inaccuracy", "Mistake", "Blunder", "Missed Win")
             ]
         critical_candidates.sort(key=lambda m: -m.win_prob_loss)
-        critical_plies = sorted(m.ply for m in critical_candidates[:8])
+        chosen_critical = list(critical_candidates[:8])
+        if len(chosen_critical) < 8:
+            highlights = [
+                m
+                for m in moves_out
+                if m.classification in ("Brilliant", "Great")
+                and (resolved_color is None or m.color == resolved_color)
+                and m not in chosen_critical
+            ]
+            if not highlights:
+                highlights = [
+                    m
+                    for m in moves_out
+                    if m.classification in ("Brilliant", "Great") and m not in chosen_critical
+                ]
+            highlights.sort(key=lambda m: (0 if m.classification == "Brilliant" else 1, m.ply))
+            slots = min(2, 8 - len(chosen_critical))
+            chosen_critical.extend(highlights[:slots])
+
+        critical_plies = sorted(m.ply for m in chosen_critical)
         critical_set = set(critical_plies)
         for m in moves_out:
             m.is_critical = m.ply in critical_set
@@ -416,6 +626,9 @@ class StockfishAnalyzer:
         white_accuracy = round(sum(w_accs) / len(w_accs), 1) if w_accs else 100.0
         black_accuracy = round(sum(b_accs) / len(b_accs), 1) if b_accs else 100.0
 
+        w_elo = _parse_elo(headers.get("WhiteElo"))
+        b_elo = _parse_elo(headers.get("BlackElo"))
+
         return GameReview(
             game_id=game_hash[:12],
             game_hash=game_hash,
@@ -423,6 +636,9 @@ class StockfishAnalyzer:
             player_color=resolved_color,  # type: ignore[arg-type]
             white_accuracy=white_accuracy,
             black_accuracy=black_accuracy,
+            white_rating_est=_estimate_game_rating(white_accuracy, w_elo, b_elo),
+            black_rating_est=_estimate_game_rating(black_accuracy, b_elo, w_elo),
+            phase_stats=_compute_phase_stats(moves_out),
             critical_plies=critical_plies,
             moves=moves_out,
         )

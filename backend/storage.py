@@ -127,6 +127,41 @@ class CacheStore:
             )
             conn.commit()
 
+    def list_reviews(self, limit: int = 20) -> list[dict[str, Any]]:
+        bounded = max(1, min(100, limit))
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT game_hash, review_json, created_at FROM game_reviews
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (bounded,),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            try:
+                data = json.loads(r["review_json"])
+            except Exception:
+                continue
+            headers = data.get("headers") or {}
+            out.append(
+                {
+                    "game_hash": r["game_hash"],
+                    "white": headers.get("White", "White"),
+                    "black": headers.get("Black", "Black"),
+                    "white_elo": headers.get("WhiteElo", ""),
+                    "black_elo": headers.get("BlackElo", ""),
+                    "result": headers.get("Result", "*"),
+                    "opening": headers.get("Opening", ""),
+                    "white_accuracy": data.get("white_accuracy"),
+                    "black_accuracy": data.get("black_accuracy"),
+                    "move_count": len(data.get("moves") or []),
+                    "created_at": r["created_at"],
+                }
+            )
+        return out
+
     def stats(self) -> dict[str, int]:
         with self._lock, self._connect() as conn:
             reviews = conn.execute("SELECT COUNT(*) FROM game_reviews").fetchone()[0]

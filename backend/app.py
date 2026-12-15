@@ -7,8 +7,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.coach import answer_what_if, ask_coach, explain_move, summarize_game
@@ -49,6 +49,17 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="Chess Coach Local", version="1.0.0", lifespan=lifespan)
 
+
+@app.middleware("http")
+async def no_cache_dev_assets(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+    return response
+
+
 if FRONTEND_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
@@ -59,6 +70,11 @@ async def index() -> FileResponse:
     if not index_path.exists():
         raise HTTPException(status_code=404, detail="Frontend not found")
     return FileResponse(str(index_path))
+
+
+@app.get("/proto/2")
+async def proto2_redirect() -> RedirectResponse:
+    return RedirectResponse(url="/")
 
 
 @app.get("/api/health")
@@ -157,6 +173,19 @@ async def get_job(job_id: str) -> dict[str, Any]:
     if job is None:
         raise HTTPException(status_code=404, detail="Analysis job not found.")
     return job
+
+
+@app.get("/api/reviews")
+async def list_cached_reviews(limit: int = 20) -> dict[str, Any]:
+    return {"reviews": store.list_reviews(limit=limit)}
+
+
+@app.get("/api/reviews/{game_hash}")
+async def get_cached_review(game_hash: str) -> dict[str, Any]:
+    cached = store.get_review(game_hash)
+    if cached is None:
+        raise HTTPException(status_code=404, detail="Analyzed game not found in cache.")
+    return cached
 
 
 @app.post("/api/explain", response_model=ExplainResponse)

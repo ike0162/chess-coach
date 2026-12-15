@@ -1,0 +1,1658 @@
+import { parseFenBoard } from "/static/board.js?v=3";
+import {
+  formatMoveLabel,
+  formatMoveLabelHtml,
+  renderRichCoachHtml,
+  toFigurine,
+  toFigurineHtml,
+} from "/static/format.js?v=3";
+import {
+  isSoundEnabled,
+  playIllegal,
+  playMove,
+  playSoundForSan,
+  toggleSound,
+} from "/static/sounds.js?v=3";
+
+export const BOT_TIERS = [
+  { elo: 400, label: "Beginner", tag: "400" },
+  { elo: 600, label: "Novice", tag: "600" },
+  { elo: 800, label: "Casual", tag: "800" },
+  { elo: 1000, label: "Club", tag: "1000" },
+  { elo: 1200, label: "Club+", tag: "1200" },
+  { elo: 1500, label: "Intermediate", tag: "1500" },
+  { elo: 1800, label: "Advanced", tag: "1800" },
+  { elo: 2200, label: "Master", tag: "2200" },
+  { elo: null, label: "Stockfish", tag: "Max" },
+];
+
+export const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+export const SAMPLE_GAMES = {
+  italian: {
+    id: "italian",
+    title: "Club Italian Game (Blunders & Attack)",
+    username: "Student",
+    pgn: `[Event "Sample Training Game"]
+[Site "Local Coach"]
+[Date "2026.12.11"]
+[White "Student"]
+[Black "ClubPlayer"]
+[WhiteElo "1150"]
+[BlackElo "1180"]
+[Result "0-1"]
+[Opening "Italian Game"]
+
+1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. Nc3 Nf6 5. d3 d6 6. Bg5 h6 7. Bh4 g5
+8. Bg3 Bg4 9. h3 Bh5 10. O-O Nd4 11. Na4 Nxf3+ 12. gxf3 Bb6 13. Nxb6 axb6
+14. c3 Qd7 15. Kg2 O-O-O 16. Qe2 Rhg8 17. d4 g4 18. fxg4 Nxg4 19. hxg4 Bxg4
+20. Qd3 Bh3+ 21. Kh2 Bxf1 22. Rxf1 Qg4 23. Bxf7 Rg7 24. Bd5 h5 25. Rg1 h4 0-1`,
+  },
+  opera: {
+    id: "opera",
+    title: "The Opera Game (Morphy 1858 — Sacrifices & Mate)",
+    username: "Paul Morphy",
+    pgn: `[Event "Paris Opera"]
+[Site "Paris FRA"]
+[Date "1858.11.02"]
+[White "Paul Morphy"]
+[Black "Duke Karl / Count Isouard"]
+[WhiteElo "2600"]
+[BlackElo "1950"]
+[Result "1-0"]
+[Opening "Philidor Defense"]
+
+1. e4 e5 2. Nf3 d6 3. d4 Bg4 4. dxe5 Bxf3 5. Qxf3 dxe5 6. Bc4 Nf6
+7. Qb3 Qe7 8. Nc3 c6 9. Bg5 b5 10. Nxb5 cxb5 11. Bxb5+ Nbd7 12. O-O-O Rd8
+13. Rxd7 Rxd7 14. Rd1 Qe6 15. Bxd7+ Nxd7 16. Qb8+ Nxb8 17. Rd8# 1-0`,
+  },
+};
+
+export const CLS_ORDER = [
+  "Brilliant",
+  "Great",
+  "Best",
+  "Excellent",
+  "Good",
+  "Book",
+  "Inaccuracy",
+  "Mistake",
+  "Missed Win",
+  "Blunder",
+];
+
+export const CLS_META = {
+  Brilliant: {
+    label: "Brilliant",
+    short: "!!",
+    color: "#1baca6",
+    textDark: false,
+    svg: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7.5 4h3.2l-.7 10.5H7.2L7.5 4zm0 12.6h3v3h-3v-3zm6-12.6h3.2l-.7 10.5h-2.8L13.5 4zm0 12.6h3v3h-3v-3z"/></svg>`,
+  },
+  Great: {
+    label: "Great",
+    short: "!",
+    color: "#5c8bb0",
+    textDark: false,
+    svg: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M10.2 4h3.6l-.8 10.8h-2L10.2 4zm.1 12.8h3.4v3.2h-3.4v-3.2z"/></svg>`,
+  },
+  Best: {
+    label: "Best",
+    short: "★",
+    color: "#96bc4b",
+    textDark: false,
+    svg: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.5l2.85 5.78 6.38.93-4.61 4.5 1.09 6.35L12 17.06l-5.71 3 1.09-6.35-4.61-4.5 6.38-.93L12 2.5z"/></svg>`,
+  },
+  Excellent: {
+    label: "Excellent",
+    short: "✓",
+    color: "#96bc4b",
+    textDark: false,
+    svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 12.5 10 17.5 19 7"/></svg>`,
+  },
+  Good: {
+    label: "Good",
+    short: "✓",
+    color: "#96af8b",
+    textDark: false,
+    svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 12.5 10.5 17 18 8"/></svg>`,
+  },
+  Book: {
+    label: "Book",
+    short: "📖",
+    color: "#a88865",
+    textDark: false,
+    svg: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 5.5A2.5 2.5 0 016.5 3H11v16H6.5A2.5 2.5 0 004 21.5v-16zM13 3h4.5A2.5 2.5 0 0120 5.5v16a2.5 2.5 0 00-2.5-2.5H13V3z"/></svg>`,
+  },
+  Inaccuracy: {
+    label: "Inaccuracy",
+    short: "?!",
+    color: "#f7c631",
+    textDark: true,
+    svg: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M9.1 8.4c0-1.9 1.4-3.2 3.3-3.2 1.8 0 3.1 1.1 3.1 2.7 0 1.2-.6 2-1.8 2.8-.9.6-1.2 1.1-1.2 2.1v.6h-2.4v-.8c0-1.4.5-2.2 1.6-3 .8-.6 1.2-1 1.2-1.6 0-.7-.5-1.1-1.2-1.1-.8 0-1.3.5-1.4 1.5H9.1zm.6 7.5h2.7v2.7H9.7v-2.7zm6-11.2h2.4l-.4 9.5h-1.6l-.4-9.5zm0 11.2h2.4v2.7h-2.4v-2.7z"/></svg>`,
+  },
+  Mistake: {
+    label: "Mistake",
+    short: "?",
+    color: "#e6912c",
+    textDark: false,
+    svg: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8.5 8.3c0-2.4 1.8-4 4.2-4 2.3 0 3.9 1.4 3.9 3.4 0 1.5-.8 2.5-2.3 3.5-1.1.7-1.4 1.3-1.4 2.5v.6h-2.9v-.8c0-1.8.6-2.8 2-3.7 1-.7 1.5-1.2 1.5-2 0-.9-.7-1.5-1.6-1.5-1 0-1.7.7-1.8 2H8.5zm1.7 8.4h3.2v3.2h-3.2v-3.2z"/></svg>`,
+  },
+  "Missed Win": {
+    label: "Miss",
+    short: "✕",
+    color: "#ff7769",
+    textDark: false,
+    svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>`,
+  },
+  Blunder: {
+    label: "Blunder",
+    short: "??",
+    color: "#ca3431",
+    textDark: false,
+    svg: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M5.2 8.2c0-2 1.5-3.4 3.5-3.4 1.9 0 3.2 1.1 3.2 2.8 0 1.2-.6 2-1.8 2.8-.9.6-1.1 1-1.1 2v.5H6.8v-.7c0-1.4.5-2.3 1.6-3 .8-.6 1.1-1 1.1-1.6 0-.7-.5-1.1-1.2-1.1s-1.2.5-1.3 1.7H5.2zm1.4 8h2.6v2.8H6.6v-2.8zm6.4-8c0-2 1.5-3.4 3.5-3.4 1.9 0 3.2 1.1 3.2 2.8 0 1.2-.6 2-1.8 2.8-.9.6-1.1 1-1.1 2v.5h-2.2v-.7c0-1.4.5-2.3 1.6-3 .8-.6 1.1-1 1.1-1.6 0-.7-.5-1.1-1.2-1.1s-1.2.5-1.3 1.7H13zm1.4 8H17v2.8h-2.6v-2.8z"/></svg>`,
+  },
+};
+
+export const COACH_AVATAR_SVG = `
+<svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <circle cx="32" cy="32" r="30" fill="#273521"/>
+  <path d="M14 57c2-11 9-16 18-16s16 5 18 16" fill="#4f7c31"/>
+  <path d="M26 41l6 7 6-7" stroke="#f5f4f0" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="32" cy="26" r="11" fill="#f3d2b3"/>
+  <path d="M21 25c0-7 5-12 11-12s11 5 11 12c-2-3-5-4-11-4s-9 1-11 4z" fill="#d9d6cf"/>
+  <rect x="22" y="24" width="8" height="6" rx="2.5" stroke="#262421" stroke-width="2" fill="rgba(255,255,255,0.2)"/>
+  <rect x="34" y="24" width="8" height="6" rx="2.5" stroke="#262421" stroke-width="2" fill="rgba(255,255,255,0.2)"/>
+  <line x1="30" y1="27" x2="34" y2="27" stroke="#262421" stroke-width="2"/>
+  <path d="M27 33c2 2 8 2 10 0" stroke="#7c4f35" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="51" cy="14" r="6" fill="#81b64c"/>
+  <path d="M48.5 14l1.7 1.8 3.5-3.6" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`;
+
+export const PHASE_ICONS = {
+  crown: {
+    label: "Masterful",
+    color: "#1baca6",
+    svg: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 18h18v2H3v-2zm0-2l2-9 5 4 2-6 2 6 5-4 2 9H3z"/></svg>`,
+  },
+  thumbs_up: {
+    label: "Strong",
+    color: "#81b64c",
+    svg: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M2 10h4v11H2V10zm6 11h9.2c1 0 1.8-.6 2.1-1.5l1.6-5.3c.4-1.3-.6-2.7-2-2.7h-4.7l.7-3.6c.1-.7-.1-1.4-.6-1.9L13.2 5 8.6 9.8c-.4.4-.6 1-.6 1.6V21z"/></svg>`,
+  },
+  check: {
+    label: "Solid",
+    color: "#96bc4b",
+    svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 12.5 10 17.5 19 7"/></svg>`,
+  },
+  inaccuracy: {
+    label: "Uneven",
+    color: "#f7c631",
+    svg: CLS_META.Inaccuracy.svg,
+  },
+  mistake: {
+    label: "Rocky",
+    color: "#e6912c",
+    svg: CLS_META.Mistake.svg,
+  },
+  blunder: {
+    label: "Rough",
+    color: "#ca3431",
+    svg: CLS_META.Blunder.svg,
+  },
+};
+
+export function renderClsBadgeHtml(classification, sizeClass = "") {
+  const meta = CLS_META[classification] || CLS_META.Good;
+  const fg = meta.textDark ? "#262421" : "#ffffff";
+  return `<span class="cls-badge ${sizeClass}" style="background:${meta.color};color:${fg}" title="${meta.label}">${meta.svg}</span>`;
+}
+
+export function getBadgeSpecForMove(move) {
+  if (!move || !move.uci || move.uci.length < 4) return null;
+  const meta = CLS_META[move.classification] || CLS_META.Good;
+  return {
+    square: move.uci.slice(2, 4),
+    classification: meta.label,
+    bgColor: meta.color,
+    iconSvg: meta.textDark
+      ? `<span style="color:#262421;display:flex;width:100%;height:100%;align-items:center;justify-content:center">${meta.svg}</span>`
+      : meta.svg,
+  };
+}
+
+export function formatEvalText(cp, mate) {
+  if (mate !== null && mate !== undefined) {
+    if (mate === 0) return "M0";
+    return `${mate > 0 ? "+" : "-"}M${Math.abs(mate)}`;
+  }
+  if (cp === null || cp === undefined) return "0.0";
+  const val = cp / 100;
+  return `${val >= 0 ? "+" : ""}${val.toFixed(1)}`;
+}
+
+const FILES = ["a", "b", "c", "d", "e", "f", "g", "h"];
+
+export function applyUciToFen(fen, uci) {
+  const { grid, turn } = parseFenBoard(fen);
+  const fromFile = FILES.indexOf(uci[0]);
+  const fromRank = Number(uci[1]);
+  const toFile = FILES.indexOf(uci[2]);
+  const toRank = Number(uci[3]);
+  const fromRow = 8 - fromRank;
+  const toRow = 8 - toRank;
+
+  let piece = grid[fromRow]?.[fromFile];
+  if (!piece) return fen;
+
+  const targetBefore = grid[toRow]?.[toFile];
+  if ((piece === "P" || piece === "p") && fromFile !== toFile && !targetBefore) {
+    grid[fromRow][toFile] = null;
+  }
+
+  if (piece === "K" && uci === "e1g1") {
+    grid[7][5] = grid[7][7];
+    grid[7][7] = null;
+  } else if (piece === "K" && uci === "e1c1") {
+    grid[7][3] = grid[7][0];
+    grid[7][0] = null;
+  } else if (piece === "k" && uci === "e8g8") {
+    grid[0][5] = grid[0][7];
+    grid[0][7] = null;
+  } else if (piece === "k" && uci === "e8c8") {
+    grid[0][3] = grid[0][0];
+    grid[0][0] = null;
+  }
+
+  if (uci.length === 5) {
+    const promo = uci[4];
+    piece = turn === "white" ? promo.toUpperCase() : promo.toLowerCase();
+  }
+
+  grid[fromRow][fromFile] = null;
+  grid[toRow][toFile] = piece;
+
+  const fenRows = grid.map((row) => {
+    let out = "";
+    let empty = 0;
+    for (const cell of row) {
+      if (!cell) {
+        empty += 1;
+      } else {
+        if (empty > 0) {
+          out += String(empty);
+          empty = 0;
+        }
+        out += cell;
+      }
+    }
+    if (empty > 0) out += String(empty);
+    return out;
+  });
+
+  const nextTurn = turn === "white" ? "b" : "w";
+  return `${fenRows.join("/")} ${nextTurn} - - 0 1`;
+}
+
+const START_COUNTS = { q: 1, r: 2, b: 2, n: 2, p: 8 };
+const PIECE_VALS = { q: 9, r: 5, b: 3, n: 3, p: 1 };
+const CAPTURED_GLYPHS = {
+  whitePiece: { q: "♕", r: "♖", b: "♗", n: "♘", p: "♙" },
+  blackPiece: { q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" },
+};
+
+export function computeMaterialFromFen(fen) {
+  const { grid } = parseFenBoard(fen);
+  const onBoardW = { q: 0, r: 0, b: 0, n: 0, p: 0 };
+  const onBoardB = { q: 0, r: 0, b: 0, n: 0, p: 0 };
+
+  for (const row of grid) {
+    for (const cell of row) {
+      if (!cell) continue;
+      const lower = cell.toLowerCase();
+      if (!(lower in START_COUNTS)) continue;
+      if (cell === cell.toUpperCase()) onBoardW[lower] += 1;
+      else onBoardB[lower] += 1;
+    }
+  }
+
+  let wScore = 0;
+  let bScore = 0;
+  const whiteCaptured = []; // Black pieces captured by White
+  const blackCaptured = []; // White pieces captured by Black
+
+  for (const pt of ["q", "r", "b", "n", "p"]) {
+    wScore += onBoardW[pt] * PIECE_VALS[pt];
+    bScore += onBoardB[pt] * PIECE_VALS[pt];
+    const missingB = Math.max(0, START_COUNTS[pt] - onBoardB[pt]);
+    for (let i = 0; i < missingB; i++) whiteCaptured.push(CAPTURED_GLYPHS.blackPiece[pt]);
+    const missingW = Math.max(0, START_COUNTS[pt] - onBoardW[pt]);
+    for (let i = 0; i < missingW; i++) blackCaptured.push(CAPTURED_GLYPHS.whitePiece[pt]);
+  }
+
+  return {
+    whiteCaptured: whiteCaptured.join(""),
+    blackCaptured: blackCaptured.join(""),
+    whiteAdv: wScore > bScore ? wScore - bScore : 0,
+    blackAdv: bScore > wScore ? bScore - wScore : 0,
+  };
+}
+
+function gradeFromAccuracy(acc) {
+  if (acc === null || acc === undefined) return null;
+  if (acc >= 92) return "crown";
+  if (acc >= 82) return "thumbs_up";
+  if (acc >= 70) return "check";
+  if (acc >= 58) return "inaccuracy";
+  if (acc >= 45) return "mistake";
+  return "blunder";
+}
+
+export function getPhaseStats(review) {
+  if (!review) return null;
+  if (review.phase_stats && review.phase_stats.white && review.phase_stats.black) {
+    return review.phase_stats;
+  }
+  const out = { white: {}, black: {} };
+  for (const color of ["white", "black"]) {
+    for (const phase of ["opening", "middlegame", "endgame"]) {
+      const bucket = (review.moves || [])
+        .filter((m) => m.color === color && (m.facts?.phase || "middlegame") === phase)
+        .map((m) => m.accuracy);
+      if (bucket.length) {
+        const avg = Math.round((bucket.reduce((a, b) => a + b, 0) / bucket.length) * 10) / 10;
+        out[color][phase] = { accuracy: avg, count: bucket.length, grade: gradeFromAccuracy(avg) };
+      } else {
+        out[color][phase] = { accuracy: null, count: 0, grade: null };
+      }
+    }
+  }
+  return out;
+}
+
+export function getRatingEstimates(review) {
+  if (!review) return { white: 1200, black: 1200 };
+  const h = review.headers || {};
+  const est = (acc, own, opp) => {
+    const base = Number(opp || own || 1200);
+    return Math.max(200, Math.min(2800, base + Math.round((acc - 75) * 18)));
+  };
+  return {
+    white: review.white_rating_est || est(review.white_accuracy, h.WhiteElo, h.BlackElo),
+    black: review.black_rating_est || est(review.black_accuracy, h.BlackElo, h.WhiteElo),
+  };
+}
+
+export function getClassificationCounts(review) {
+  const counts = {};
+  for (const cls of CLS_ORDER) counts[cls] = { white: 0, black: 0 };
+  if (!review) return counts;
+  for (const m of review.moves || []) {
+    if (counts[m.classification]) {
+      counts[m.classification][m.color] += 1;
+    }
+  }
+  return counts;
+}
+
+export function getKeyMoments(review) {
+  if (!review) return [];
+  const moves = review.moves || [];
+  const critSet = new Set(review.critical_plies || []);
+  const moments = moves.filter(
+    (m) =>
+      critSet.has(m.ply) ||
+      ["Brilliant", "Great", "Blunder", "Missed Win", "Mistake"].includes(m.classification)
+  );
+  return moments;
+}
+
+export function renderChesscomEvalChart(svgEl, moves, activePly, onSelectPly, opts = {}) {
+  if (!svgEl) return;
+  svgEl.innerHTML = "";
+  const w = opts.width || 600;
+  const h = opts.height || 108;
+  svgEl.setAttribute("viewBox", `0 0 ${w} ${h}`);
+
+  if (!moves || moves.length === 0) return;
+
+  const points = [50, ...moves.map((m) => m.win_prob_after)];
+  const n = points.length;
+  const xFor = (i) => (n <= 1 ? 0 : (i / (n - 1)) * w);
+  const yFor = (wp) => h - (Math.max(2, Math.min(98, wp)) / 100) * h;
+
+  const ns = "http://www.w3.org/2000/svg";
+
+  // Optional Opening / Middlegame / Endgame bands (for Prototype 3 Story Arc)
+  if (opts.showPhaseBands) {
+    const phases = ["opening", "middlegame", "endgame"];
+    const bandColors = {
+      opening: "rgba(168, 136, 101, 0.14)",
+      middlegame: "rgba(92, 139, 176, 0.12)",
+      endgame: "rgba(129, 182, 76, 0.12)",
+    };
+    const spans = [];
+    let curPhase = moves[0]?.facts?.phase || "opening";
+    let startIdx = 0;
+    moves.forEach((m, idx) => {
+      const ph = m.facts?.phase || "middlegame";
+      if (ph !== curPhase) {
+        spans.push({ phase: curPhase, start: startIdx, end: idx });
+        curPhase = ph;
+        startIdx = idx;
+      }
+    });
+    spans.push({ phase: curPhase, start: startIdx, end: n - 1 });
+
+    spans.forEach((s) => {
+      if (!phases.includes(s.phase)) return;
+      const x1 = xFor(s.start);
+      const x2 = xFor(s.end);
+      const rect = document.createElementNS(ns, "rect");
+      rect.setAttribute("x", String(x1));
+      rect.setAttribute("y", "0");
+      rect.setAttribute("width", String(Math.max(4, x2 - x1)));
+      rect.setAttribute("height", String(h));
+      rect.setAttribute("fill", bandColors[s.phase] || "transparent");
+      svgEl.appendChild(rect);
+
+      if (x2 - x1 > 46) {
+        const lbl = document.createElementNS(ns, "text");
+        lbl.setAttribute("x", String(x1 + 6));
+        lbl.setAttribute("y", "13");
+        lbl.setAttribute("fill", "#9e9b95");
+        lbl.setAttribute("font-size", "9.5");
+        lbl.setAttribute("font-weight", "700");
+        lbl.textContent = s.phase.toUpperCase();
+        svgEl.appendChild(lbl);
+      }
+    });
+  }
+
+  // 50% equilibrium line
+  const mid = document.createElementNS(ns, "line");
+  mid.setAttribute("x1", "0");
+  mid.setAttribute("y1", String(h / 2));
+  mid.setAttribute("x2", String(w));
+  mid.setAttribute("y2", String(h / 2));
+  mid.setAttribute("stroke", "#4a4742");
+  mid.setAttribute("stroke-dasharray", "3 3");
+  svgEl.appendChild(mid);
+
+  // White area polygon
+  const areaCoords = [
+    `0,${h}`,
+    ...points.map((wp, i) => `${xFor(i).toFixed(1)},${yFor(wp).toFixed(1)}`),
+    `${w},${h}`,
+  ].join(" ");
+  const area = document.createElementNS(ns, "polygon");
+  area.setAttribute("points", areaCoords);
+  area.setAttribute("fill", "rgba(241, 240, 235, 0.24)");
+  svgEl.appendChild(area);
+
+  // Advantage curve line
+  const line = document.createElementNS(ns, "polyline");
+  line.setAttribute(
+    "points",
+    points.map((wp, i) => `${xFor(i).toFixed(1)},${yFor(wp).toFixed(1)}`).join(" ")
+  );
+  line.setAttribute("fill", "none");
+  line.setAttribute("stroke", "#f1f0eb");
+  line.setAttribute("stroke-width", "2");
+  svgEl.appendChild(line);
+
+  // Playhead cursor
+  if (activePly >= 0 && activePly < n) {
+    const cx = xFor(activePly);
+    const cursor = document.createElementNS(ns, "line");
+    cursor.setAttribute("x1", String(cx));
+    cursor.setAttribute("y1", "0");
+    cursor.setAttribute("x2", String(cx));
+    cursor.setAttribute("y2", String(h));
+    cursor.setAttribute("stroke", "#81b64c");
+    cursor.setAttribute("stroke-width", "2.2");
+    svgEl.appendChild(cursor);
+  }
+
+  // Dots for notable classifications
+  const notable = new Set(["Brilliant", "Great", "Blunder", "Missed Win", "Mistake", "Inaccuracy"]);
+  moves.forEach((m, idx) => {
+    if (!notable.has(m.classification)) return;
+    const meta = CLS_META[m.classification];
+    const cx = xFor(idx + 1);
+    const cy = yFor(m.win_prob_after);
+    const circle = document.createElementNS(ns, "circle");
+    circle.setAttribute("cx", String(cx));
+    circle.setAttribute("cy", String(cy));
+    const isHighlight = ["Brilliant", "Great", "Blunder", "Missed Win"].includes(m.classification);
+    circle.setAttribute("r", isHighlight || m.is_critical ? "4.8" : "3.2");
+    circle.setAttribute("fill", meta.color);
+    circle.setAttribute("stroke", "#1f1d1a");
+    circle.setAttribute("stroke-width", "1.4");
+    circle.style.cursor = "pointer";
+    const title = document.createElementNS(ns, "title");
+    title.textContent = `${m.move_number}${m.color === "white" ? "." : "..."}${m.san} (${meta.label})`;
+    circle.appendChild(title);
+    circle.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onSelectPly(m.ply);
+    });
+    svgEl.appendChild(circle);
+  });
+
+  svgEl.onclick = (e) => {
+    const rect = svgEl.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    onSelectPly(Math.round(ratio * (n - 1)));
+  };
+}
+
+export async function apiJson(url, options = {}) {
+  const resp = await fetch(url, {
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    ...options,
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data.detail || `Request failed (${resp.status})`);
+  }
+  return data;
+}
+
+export class ChesscomSession {
+  constructor({ onUpdate, onProgress } = {}) {
+    this.onUpdate = onUpdate || (() => {});
+    this.onProgress = onProgress || (() => {});
+
+    this.review = null;
+    this.ply = 0;
+    this.flipped = false;
+    this.boardTheme = localStorage.getItem("cc_board_theme") || "green";
+    this.variation = null; // { kind, label, moveRef, fens, movesSan, movesUci, stepsMeta, introText, idx, isAutoPlaying }
+    this.sandbox = null; // { anchorPly, nodes: [{ fen, moveSan, moveUci, byBot, evalData }] }
+    this.practice = null; // { active, elo, eloLabel, userColor, anchorPly }
+    this.retry = null; // { active, targetPly, move, attempts, showHint, solved, result }
+    this.explanations = new Map();
+    this.summary = null;
+    this.posEvalCache = new Map();
+    this.chatHistory = [];
+    this.health = null;
+    this.busyMove = false;
+    this.shouldAnimateBoard = false;
+    this._autoPlayTimer = null;
+
+    this.applyBoardTheme(this.boardTheme);
+  }
+
+  _stopAutoPlay() {
+    if (this._autoPlayTimer) {
+      clearInterval(this._autoPlayTimer);
+      this._autoPlayTimer = null;
+    }
+    if (this.variation) {
+      this.variation.isAutoPlaying = false;
+    }
+  }
+
+  applyBoardTheme(theme) {
+    const valid = ["green", "walnut", "slate"].includes(theme) ? theme : "green";
+    this.boardTheme = valid;
+    localStorage.setItem("cc_board_theme", valid);
+    document.body.classList.remove("theme-green", "theme-walnut", "theme-slate");
+    document.body.classList.add(`theme-${valid}`);
+  }
+
+  async refreshHealth() {
+    try {
+      this.health = await apiJson("/api/health");
+    } catch (_) {
+      this.health = null;
+    }
+    this.onUpdate("health");
+    return this.health;
+  }
+
+  getCurrentMove() {
+    if (!this.review || this.ply === 0) return null;
+    return this.review.moves[this.ply - 1] || null;
+  }
+
+  getBaseGameFen() {
+    if (!this.review || this.ply === 0) {
+      return this.review?.moves[0]?.fen_before || START_FEN;
+    }
+    return this.getCurrentMove()?.fen_after || START_FEN;
+  }
+
+  getCurrentFen() {
+    if (this.retry && this.retry.active) {
+      if (this.retry.result && this.retry.result.fen_after) {
+        return this.retry.result.fen_after;
+      }
+      return this.retry.move.fen_before;
+    }
+    if (this.sandbox && this.sandbox.nodes.length > 0) {
+      return this.sandbox.nodes[this.sandbox.nodes.length - 1].fen;
+    }
+    if (this.variation) {
+      return this.variation.fens[this.variation.idx];
+    }
+    return this.getBaseGameFen();
+  }
+
+  _syncUrlAndStorage() {
+    if (!this.review) return;
+    sessionStorage.setItem("cc_last_game_hash", this.review.game_hash);
+    sessionStorage.setItem("cc_last_ply", String(this.ply));
+
+    const url = new URL(window.location.href);
+    url.searchParams.set("game", this.review.game_hash);
+    url.searchParams.set("ply", String(this.ply));
+    url.searchParams.delete("sample");
+    window.history.replaceState({}, "", url.toString());
+
+    document.querySelectorAll("a.proto-pill[data-proto]").forEach((a) => {
+      const base = a.dataset.baseHref || a.getAttribute("href").split("?")[0];
+      a.dataset.baseHref = base;
+      a.setAttribute("href", `${base}?game=${encodeURIComponent(this.review.game_hash)}&ply=${this.ply}`);
+    });
+  }
+
+  applyReview(review, initialPly = null) {
+    this._stopAutoPlay();
+    this.review = review;
+    this.explanations.clear();
+    this.summary = null;
+    this.variation = null;
+    this.sandbox = null;
+    this.practice = null;
+    this.retry = null;
+    this.chatHistory = [];
+    this.flipped = review.player_color === "black";
+
+    const maxPly = review.moves?.length || 0;
+    let targetPly = initialPly !== null ? Number(initialPly) : null;
+    if (targetPly === null || Number.isNaN(targetPly)) {
+      targetPly = review.critical_plies?.[0] ?? (maxPly ? 1 : 0);
+    }
+    this.ply = Math.max(0, Math.min(maxPly, targetPly));
+    this.shouldAnimateBoard = false;
+    this._syncUrlAndStorage();
+    this.onUpdate("review");
+    this.goToPly(this.ply, { silent: true, animate: false });
+    this.loadGameSummary();
+    this.refreshHealth();
+  }
+
+  async initFromUrlOrSession() {
+    await this.refreshHealth();
+    const params = new URLSearchParams(window.location.search);
+    const sampleKey = params.get("sample");
+    const gameHash = params.get("game") || sessionStorage.getItem("cc_last_game_hash");
+    const plyParam = params.get("ply") || sessionStorage.getItem("cc_last_ply");
+
+    if (sampleKey && SAMPLE_GAMES[sampleKey]) {
+      const sg = SAMPLE_GAMES[sampleKey];
+      await this.analyzePgn(sg.pgn, sg.username);
+      return true;
+    }
+
+    if (gameHash) {
+      try {
+        const cached = await apiJson(`/api/reviews/${encodeURIComponent(gameHash)}`);
+        this.applyReview(cached, plyParam !== null ? Number(plyParam) : null);
+        return true;
+      } catch (_) {
+        // Fallback if hash not found
+      }
+    }
+
+    this.onUpdate("empty");
+    return false;
+  }
+
+  async analyzePgn(pgn, playerUsername = null) {
+    this.onProgress({ active: true, stage: "Starting Stockfish analysis...", progress: 1, total: 10, pct: 10 });
+    try {
+      const startRes = await apiJson("/api/analyze", {
+        method: "POST",
+        body: JSON.stringify({ pgn, player_username: playerUsername || null }),
+      });
+
+      if (startRes.status === "completed" && startRes.review) {
+        this.onProgress({ active: false, pct: 100 });
+        this.applyReview(startRes.review);
+        return startRes.review;
+      }
+
+      const jobId = startRes.job_id;
+      while (true) {
+        await new Promise((r) => setTimeout(r, 320));
+        const job = await apiJson(`/api/jobs/${jobId}`);
+        const pct = job.total > 0 ? Math.round((job.progress / job.total) * 100) : 15;
+        this.onProgress({
+          active: true,
+          stage: job.stage || "Analyzing...",
+          progress: job.progress,
+          total: job.total,
+          pct: Math.max(8, Math.min(98, pct)),
+        });
+        if (job.status === "completed" && job.review) {
+          this.onProgress({ active: false, pct: 100 });
+          this.applyReview(job.review);
+          return job.review;
+        }
+        if (job.status === "failed") {
+          throw new Error(job.error || "Analysis failed.");
+        }
+      }
+    } catch (err) {
+      this.onProgress({ active: false, error: err.message });
+      throw err;
+    }
+  }
+
+  goToPly(newPly, { silent = false, animate = null } = {}) {
+    if (!this.review) return;
+    this._stopAutoPlay();
+    const oldPly = this.ply;
+    const maxPly = this.review.moves.length;
+    this.ply = Math.max(0, Math.min(maxPly, newPly));
+    const delta = this.ply - oldPly;
+    this.shouldAnimateBoard = animate !== null ? animate : Math.abs(delta) === 1;
+
+    this.variation = null;
+    this.sandbox = null;
+    this.practice = null;
+    this.retry = null;
+    this.chatHistory = [];
+    this._syncUrlAndStorage();
+
+    if (!silent) {
+      if (delta === 1) {
+        const played = this.review.moves[this.ply - 1];
+        playSoundForSan(played?.san || "");
+      } else if (delta === -1) {
+        const undone = this.review.moves[oldPly - 1];
+        playSoundForSan(undone?.san || "");
+      }
+    }
+
+    this.onUpdate("ply");
+
+    const move = this.getCurrentMove();
+    if (move) this.loadMoveExplanation(move);
+    this.refreshCurrentPositionLines();
+  }
+
+  startVariation(kind, moveOverride = null) {
+    const move = moveOverride || this.getCurrentMove();
+    if (!move) return;
+    this._stopAutoPlay();
+    this.sandbox = null;
+    this.practice = null;
+    this.retry = null;
+
+    const isExplain = kind === "explain" || kind === "refutation";
+    const ucis = isExplain ? move.refutation_line_uci : move.best_line_uci;
+    const sans = isExplain ? move.refutation_line_san : move.best_line_san;
+    if (!ucis || ucis.length === 0) return;
+
+    const startFen = isExplain ? move.fen_after : move.fen_before;
+    const fens = [startFen];
+    let cur = startFen;
+    for (const uci of ucis) {
+      cur = applyUciToFen(cur, uci);
+      fens.push(cur);
+    }
+
+    const cachedExp = this.explanations.get(move.ply)?.explanation;
+    const detExp = move.facts?.deterministic_explanation || {};
+    const exp = cachedExp || detExp;
+
+    let introText = "";
+    const stepsMeta = [];
+
+    if (isExplain) {
+      const refSteps = move.facts?.refutation_walkthrough?.steps || [];
+      introText =
+        exp.why_it_hurts ||
+        (move.facts?.played_move_issues?.length
+          ? `After ${move.san}, this ${move.facts.played_move_issues[0]}.`
+          : `Step forward 1 move at a time to see how the opponent punishes ${move.san}.`);
+      for (let i = 0; i < ucis.length; i++) {
+        stepsMeta.push({
+          san: sans[i] || ucis[i],
+          uci: ucis[i],
+          narration: refSteps[i] || `Follow-up move: ${sans[i] || ucis[i]}.`,
+        });
+      }
+    } else {
+      const bestSteps = move.facts?.best_move_walkthrough?.steps || [];
+      const bestReasons = move.facts?.best_move_reasons || [];
+      const whySummary =
+        exp.what_to_play_instead ||
+        (bestReasons.length
+          ? `${move.best_move_san} is best because it ${bestReasons.slice(0, 2).join(" and ")}.`
+          : `${move.best_move_san} is the top Stockfish choice here.`);
+      introText = whySummary;
+      for (let i = 0; i < ucis.length; i++) {
+        const rawStep = bestSteps[i] || `Follow-up: ${sans[i] || ucis[i]}.`;
+        const narration = i === 0 ? `${whySummary}` : rawStep;
+        stepsMeta.push({
+          san: sans[i] || ucis[i],
+          uci: ucis[i],
+          narration,
+        });
+      }
+    }
+
+    // Explain starts at idx 0 (immediately after played move, before opponent reply).
+    // Best starts at idx 1 (glides ONLY the 1st Best move onto the board from fen_before).
+    const startIdx = isExplain ? 0 : Math.min(1, ucis.length);
+    this.shouldAnimateBoard = !isExplain && startIdx === 1;
+    if (!isExplain && sans[0]) {
+      playSoundForSan(sans[0]);
+    }
+
+    this.variation = {
+      kind: isExplain ? "explain" : "best",
+      label: isExplain ? `Explaining ${move.san}` : `Why ${move.best_move_san} is Best`,
+      moveRef: move,
+      fens,
+      movesSan: sans,
+      movesUci: ucis,
+      stepsMeta,
+      introText,
+      idx: startIdx,
+      isAutoPlaying: false,
+    };
+    this.onUpdate("variation");
+  }
+
+  stepVariation(delta) {
+    if (!this.variation) return;
+    const prevIdx = this.variation.idx;
+    const nextIdx = Math.max(0, Math.min(this.variation.movesUci.length, prevIdx + delta));
+    if (nextIdx === prevIdx) {
+      this._stopAutoPlay();
+      this.onUpdate("variation");
+      return;
+    }
+    this.variation.idx = nextIdx;
+    this.shouldAnimateBoard = Math.abs(nextIdx - prevIdx) === 1;
+    if (delta > 0 && nextIdx > 0) {
+      playSoundForSan(this.variation.movesSan[nextIdx - 1] || "");
+    } else if (delta < 0) {
+      playSoundForSan(this.variation.movesSan[prevIdx - 1] || "");
+    }
+    this.onUpdate("variation");
+  }
+
+  jumpVariationStep(targetIdx) {
+    if (!this.variation) return;
+    this._stopAutoPlay();
+    const prevIdx = this.variation.idx;
+    const clamped = Math.max(0, Math.min(this.variation.movesUci.length, targetIdx));
+    this.variation.idx = clamped;
+    this.shouldAnimateBoard = Math.abs(clamped - prevIdx) === 1;
+    if (clamped > 0) {
+      playSoundForSan(this.variation.movesSan[clamped - 1] || "");
+    }
+    this.onUpdate("variation");
+  }
+
+  toggleVariationAutoPlay() {
+    if (!this.variation) return;
+    if (this._autoPlayTimer) {
+      this._stopAutoPlay();
+      this.onUpdate("variation");
+      return;
+    }
+    if (this.variation.idx >= this.variation.movesUci.length) {
+      this.variation.idx = this.variation.kind === "best" ? 1 : 0;
+      this.shouldAnimateBoard = false;
+      this.onUpdate("variation");
+    }
+    this.variation.isAutoPlaying = true;
+    this.onUpdate("variation");
+    this._autoPlayTimer = setInterval(() => {
+      if (!this.variation || this.variation.idx >= this.variation.movesUci.length) {
+        this._stopAutoPlay();
+        this.onUpdate("variation");
+        return;
+      }
+      this.stepVariation(1);
+    }, 1250);
+  }
+
+  exitVariation() {
+    this._stopAutoPlay();
+    this.variation = null;
+    this.shouldAnimateBoard = false;
+    this.onUpdate("variation");
+  }
+
+  startRetry(moveOverride = null) {
+    const move = moveOverride || this.getCurrentMove();
+    if (!move) return;
+    this._stopAutoPlay();
+    this.variation = null;
+    this.sandbox = null;
+    this.practice = null;
+    this.shouldAnimateBoard = false;
+    this.retry = {
+      active: true,
+      targetPly: move.ply,
+      move,
+      attempts: 0,
+      showHint: false,
+      solved: false,
+      revealed: false,
+      result: null,
+    };
+    this.onUpdate("retry");
+  }
+
+  triggerRetryHint() {
+    if (!this.retry) return;
+    this.retry.showHint = true;
+    this.onUpdate("retry");
+  }
+
+  revealRetrySolution() {
+    if (!this.retry) return;
+    const move = this.retry.move;
+    this.retry.revealed = true;
+    this.retry.solved = true;
+    this.retry.showHint = false;
+    this.shouldAnimateBoard = true;
+    playSoundForSan(move.best_move_san);
+    const bestUci = move.best_move_uci;
+    this.retry.result = {
+      legal: true,
+      candidate_san: move.best_move_san,
+      candidate_uci: bestUci,
+      fen_after: applyUciToFen(move.fen_before, bestUci),
+      classification: "Best",
+      explanation: `Solution: **${move.best_move_san}** was the strongest move. ${move.facts?.deterministic_explanation?.what_to_play_instead || ""}`,
+      isSolutionReveal: true,
+    };
+    this.onUpdate("retry");
+  }
+
+  exitRetry() {
+    this.retry = null;
+    this.shouldAnimateBoard = false;
+    this.onUpdate("retry");
+  }
+
+  async startPracticeVsBot({ elo = 1000, eloLabel = "Club (1000)", userColor = null } = {}) {
+    this._stopAutoPlay();
+    this.variation = null;
+    this.retry = null;
+    const baseFen = this.getCurrentFen();
+    const boardTurn = baseFen.split(" ")[1] === "b" ? "black" : "white";
+    const resolvedUserColor = userColor || boardTurn;
+
+    if (!this.sandbox) {
+      this.sandbox = {
+        anchorPly: this.ply,
+        nodes: [{ fen: baseFen, moveSan: null, moveUci: null, byBot: false, evalData: null }],
+      };
+    }
+    this.practice = {
+      active: true,
+      elo,
+      eloLabel,
+      userColor: resolvedUserColor,
+      anchorPly: this.sandbox.anchorPly,
+    };
+    this.flipped = resolvedUserColor === "black";
+    this.onUpdate("practice");
+
+    if (boardTurn !== resolvedUserColor) {
+      await new Promise((r) => setTimeout(r, 320));
+      if (this.practice?.active) {
+        await this.playBotMove(elo);
+      }
+    }
+  }
+
+  stopPracticeAndReturn() {
+    this.practice = null;
+    this.exitSandbox();
+  }
+
+  async handleBoardMove(uciMove, { botReply = false, botElo = 1000 } = {}) {
+    if (this.busyMove) return;
+    this.busyMove = true;
+
+    try {
+      if (this.retry && this.retry.active) {
+        if (this.retry.solved) {
+          this.retry.result = null;
+          this.retry.solved = false;
+          this.retry.revealed = false;
+        }
+        const res = await apiJson("/api/what-if", {
+          method: "POST",
+          body: JSON.stringify({
+            fen: this.retry.move.fen_before,
+            candidate_move: uciMove,
+            actual_move_uci: this.retry.move.uci,
+          }),
+        });
+        if (!res.legal) {
+          playIllegal();
+          this.onUpdate("retry_illegal");
+          return;
+        }
+        this.retry.attempts += 1;
+        this.retry.result = res;
+        const goodSet = new Set(["Brilliant", "Great", "Best", "Excellent"]);
+        const isBest = res.candidate_uci === this.retry.move.best_move_uci;
+        this.retry.solved = isBest || goodSet.has(res.classification);
+        this.shouldAnimateBoard = true;
+        playSoundForSan(res.candidate_san);
+        this.onUpdate("retry");
+        return;
+      }
+
+      const effectiveBotReply = this.practice?.active ? true : botReply;
+      const effectiveBotElo = this.practice?.active ? this.practice.elo : botElo;
+      const currentFen = this.getCurrentFen();
+      const res = await apiJson("/api/sandbox/move", {
+        method: "POST",
+        body: JSON.stringify({
+          fen: currentFen,
+          move: uciMove,
+          bot_reply: false,
+          bot_elo: effectiveBotElo,
+        }),
+      });
+      if (!res.legal) {
+        playIllegal();
+        this.onUpdate("sandbox_illegal");
+        return;
+      }
+      this._stopAutoPlay();
+      this.variation = null;
+      if (!this.sandbox) {
+        this.sandbox = {
+          anchorPly: this.ply,
+          nodes: [{ fen: currentFen, moveSan: null, moveUci: null, byBot: false, evalData: null }],
+        };
+      }
+      this.sandbox.nodes.push({
+        fen: res.fen_after,
+        moveSan: res.move_san,
+        moveUci: res.move_uci,
+        byBot: false,
+        evalData: res.eval_after,
+      });
+      this.shouldAnimateBoard = true;
+      playSoundForSan(res.move_san, { isGameOver: Boolean(res.eval_after?.is_game_over) });
+      this.onUpdate("sandbox");
+      this.refreshCurrentPositionLines();
+
+      if (effectiveBotReply && !res.eval_after?.is_game_over) {
+        await new Promise((r) => setTimeout(r, 320));
+        const botRes = await apiJson("/api/sandbox/bot-move", {
+          method: "POST",
+          body: JSON.stringify({ fen: res.fen_after, elo: effectiveBotElo }),
+        });
+        if (!botRes.game_over && this.sandbox) {
+          this.sandbox.nodes.push({
+            fen: botRes.fen_after,
+            moveSan: botRes.bot_move_san,
+            moveUci: botRes.bot_move_uci,
+            byBot: true,
+            evalData: botRes.eval_after,
+          });
+          this.shouldAnimateBoard = true;
+          playSoundForSan(botRes.bot_move_san, {
+            isGameOver: Boolean(botRes.eval_after?.is_game_over),
+          });
+          this.onUpdate("sandbox");
+          this.refreshCurrentPositionLines();
+        } else if (botRes.game_over) {
+          this.onUpdate("practice_gameover", botRes.outcome_text);
+        }
+      }
+    } finally {
+      this.busyMove = false;
+    }
+  }
+
+  async playBotMove(botElo = 1000) {
+    if (this.busyMove) return null;
+    this.busyMove = true;
+    try {
+      const currentFen = this.getCurrentFen();
+      const res = await apiJson("/api/sandbox/bot-move", {
+        method: "POST",
+        body: JSON.stringify({ fen: currentFen, elo: botElo }),
+      });
+      if (res.game_over) {
+        this.onUpdate("practice_gameover", res.outcome_text);
+        return res;
+      }
+      this._stopAutoPlay();
+      this.variation = null;
+      this.retry = null;
+      if (!this.sandbox) {
+        this.sandbox = {
+          anchorPly: this.ply,
+          nodes: [{ fen: currentFen, moveSan: null, moveUci: null, byBot: false, evalData: null }],
+        };
+      }
+      this.sandbox.nodes.push({
+        fen: res.fen_after,
+        moveSan: res.bot_move_san,
+        moveUci: res.bot_move_uci,
+        byBot: true,
+        evalData: res.eval_after,
+      });
+      this.shouldAnimateBoard = true;
+      playSoundForSan(res.bot_move_san, { isGameOver: Boolean(res.eval_after?.is_game_over) });
+      this.onUpdate("sandbox");
+      this.refreshCurrentPositionLines();
+      return res;
+    } finally {
+      this.busyMove = false;
+    }
+  }
+
+  undoSandboxMove(autoReplyActive = false) {
+    if (!this.sandbox || this.sandbox.nodes.length <= 1) return;
+    const top = this.sandbox.nodes[this.sandbox.nodes.length - 1];
+    const shouldPopTwo = (autoReplyActive || this.practice?.active) && top.byBot && this.sandbox.nodes.length > 2;
+    if (shouldPopTwo) {
+      this.sandbox.nodes.pop();
+      this.sandbox.nodes.pop();
+    } else {
+      this.sandbox.nodes.pop();
+    }
+    if (this.sandbox.nodes.length <= 1) {
+      if (this.practice?.active) {
+        this.shouldAnimateBoard = false;
+        this.onUpdate("sandbox");
+        this.refreshCurrentPositionLines();
+        return;
+      }
+      this.exitSandbox();
+      return;
+    }
+    this.shouldAnimateBoard = false;
+    playMove();
+    this.onUpdate("sandbox");
+    this.refreshCurrentPositionLines();
+  }
+
+  exitSandbox() {
+    this.practice = null;
+    if (!this.sandbox) {
+      this.onUpdate("sandbox");
+      return;
+    }
+    const anchor = this.sandbox.anchorPly;
+    this.sandbox = null;
+    if (this.review) {
+      this.goToPly(anchor, { silent: true, animate: false });
+    } else {
+      this.onUpdate("sandbox");
+      this.refreshCurrentPositionLines();
+    }
+  }
+
+  async explainLastSandboxMove() {
+    if (!this.sandbox || this.sandbox.nodes.length < 2) return null;
+    let targetIdx = this.sandbox.nodes.length - 1;
+    if (this.sandbox.nodes[targetIdx].byBot && targetIdx >= 2) targetIdx -= 1;
+    const prevNode = this.sandbox.nodes[targetIdx - 1];
+    const moveNode = this.sandbox.nodes[targetIdx];
+    const res = await apiJson("/api/what-if", {
+      method: "POST",
+      body: JSON.stringify({ fen: prevNode.fen, candidate_move: moveNode.moveUci }),
+    });
+    return res;
+  }
+
+  async loadMoveExplanation(move) {
+    if (!move || !this.review) return null;
+    if (this.explanations.has(move.ply)) {
+      this.onUpdate("explanation");
+      return this.explanations.get(move.ply);
+    }
+    const det = move.facts?.deterministic_explanation;
+    if (det) {
+      this.onUpdate("explanation_loading");
+    }
+    try {
+      const res = await apiJson("/api/explain", {
+        method: "POST",
+        body: JSON.stringify({ game_hash: this.review.game_hash, ply: move.ply }),
+      });
+      this.explanations.set(move.ply, res);
+      if (this.ply === move.ply) {
+        this.onUpdate("explanation");
+      }
+      return res;
+    } catch (err) {
+      this.onUpdate("explanation_error", err.message);
+      return null;
+    }
+  }
+
+  async loadGameSummary() {
+    if (!this.review) return null;
+    if (this.summary) {
+      this.onUpdate("summary");
+      return this.summary;
+    }
+    try {
+      const s = await apiJson("/api/summary", {
+        method: "POST",
+        body: JSON.stringify({ game_hash: this.review.game_hash }),
+      });
+      this.summary = s;
+      this.onUpdate("summary");
+      return s;
+    } catch (err) {
+      this.onUpdate("summary_error", err.message);
+      return null;
+    }
+  }
+
+  async refreshCurrentPositionLines() {
+    const fen = this.getCurrentFen();
+    if (this.sandbox && this.sandbox.nodes.length > 0) {
+      const last = this.sandbox.nodes[this.sandbox.nodes.length - 1];
+      if (last.evalData) {
+        this.onUpdate("lines", last.evalData);
+        return last.evalData;
+      }
+    }
+    if (this.posEvalCache.has(fen)) {
+      const cached = this.posEvalCache.get(fen);
+      this.onUpdate("lines", cached);
+      return cached;
+    }
+    this.onUpdate("lines_loading");
+    try {
+      const ev = await apiJson("/api/position-eval", {
+        method: "POST",
+        body: JSON.stringify({ fen, depth: 14, multipv: 3 }),
+      });
+      this.posEvalCache.set(fen, ev);
+      if (this.getCurrentFen() === fen) {
+        this.onUpdate("lines", ev);
+      }
+      return ev;
+    } catch (err) {
+      this.onUpdate("lines_error", err.message);
+      return null;
+    }
+  }
+
+  async askCoach(question) {
+    const move = this.sandbox || this.retry ? null : this.getCurrentMove();
+    const res = await apiJson("/api/ask", {
+      method: "POST",
+      body: JSON.stringify({
+        game_hash: this.sandbox || this.retry ? null : this.review?.game_hash || null,
+        ply: this.sandbox || this.retry ? null : this.ply || null,
+        fen: this.getCurrentFen(),
+        question,
+        move_context: move || {},
+        history: this.chatHistory,
+      }),
+    });
+    this.chatHistory.push({ role: "user", content: question });
+    this.chatHistory.push({ role: "assistant", content: res.answer });
+    return res;
+  }
+
+  getBoardRenderSpec() {
+    const arrows = [];
+    const highlights = [];
+    let lastMove = null;
+    let badge = null;
+    let hintSquare = null;
+    const animate = Boolean(this.shouldAnimateBoard);
+    this.shouldAnimateBoard = false;
+
+    if (this.retry && this.retry.active) {
+      const rm = this.retry.move;
+      if (this.retry.showHint && rm.best_move_uci) {
+        hintSquare = rm.best_move_uci.slice(0, 2);
+      }
+      if (this.retry.result && this.retry.result.candidate_uci) {
+        const uci = this.retry.result.candidate_uci;
+        lastMove = { from: uci.slice(0, 2), to: uci.slice(2, 4) };
+        badge = {
+          square: uci.slice(2, 4),
+          classification: this.retry.result.classification,
+          bgColor: (CLS_META[this.retry.result.classification] || CLS_META.Good).color,
+          iconSvg: (CLS_META[this.retry.result.classification] || CLS_META.Good).svg,
+        };
+        if (this.retry.solved && rm.best_move_uci) {
+          arrows.push({ uci: rm.best_move_uci, color: "#81b64c" });
+        }
+      }
+    } else if (this.sandbox && this.sandbox.nodes.length > 1) {
+      const topNode = this.sandbox.nodes[this.sandbox.nodes.length - 1];
+      if (topNode.moveUci) {
+        lastMove = { from: topNode.moveUci.slice(0, 2), to: topNode.moveUci.slice(2, 4) };
+      }
+      const bestLine = topNode.evalData?.lines?.[0];
+      if (bestLine?.move_uci && !this.practice?.active) {
+        arrows.push({ uci: bestLine.move_uci, color: "#81b64c" });
+      }
+    } else if (this.variation) {
+      const idx = this.variation.idx;
+      const isExplain = this.variation.kind === "explain";
+      const rm = this.variation.moveRef;
+
+      if (idx === 0 && isExplain && rm) {
+        lastMove = { from: rm.uci.slice(0, 2), to: rm.uci.slice(2, 4) };
+        badge = getBadgeSpecForMove(rm);
+        const hang = rm.facts?.hanging_own_pieces?.[0]?.square;
+        if (hang) {
+          highlights.push({ square: hang, color: "#ca3431", opacity: 0.36 });
+        }
+      } else if (idx > 0) {
+        const uci = this.variation.movesUci[idx - 1];
+        lastMove = { from: uci.slice(0, 2), to: uci.slice(2, 4) };
+        if (!isExplain && idx === 1) {
+          badge = {
+            square: uci.slice(2, 4),
+            classification: "Best",
+            bgColor: CLS_META.Best.color,
+            iconSvg: CLS_META.Best.svg,
+          };
+        }
+      }
+
+      const nextUci = this.variation.movesUci[idx];
+      if (nextUci) {
+        arrows.push({ uci: nextUci, color: isExplain ? "#5c8bb0" : "#81b64c" });
+      }
+    } else {
+      const move = this.getCurrentMove();
+      if (move) {
+        lastMove = { from: move.uci.slice(0, 2), to: move.uci.slice(2, 4) };
+        badge = getBadgeSpecForMove(move);
+        if (["Inaccuracy", "Mistake", "Blunder", "Missed Win"].includes(move.classification)) {
+          if (move.best_move_uci && move.best_move_uci !== move.uci) {
+            arrows.push({ uci: move.best_move_uci, color: "#81b64c" });
+          }
+          const ref0 = move.refutation_line_uci?.[0];
+          if (ref0) {
+            arrows.push({ uci: ref0, color: "#5c8bb0" });
+            highlights.push({ square: ref0.slice(2, 4), color: "#81b64c", opacity: 0.32 });
+          }
+        } else if (move.best_move_uci) {
+          arrows.push({ uci: move.best_move_uci, color: "#81b64c" });
+        }
+      }
+    }
+
+    return {
+      fen: this.getCurrentFen(),
+      flipped: this.flipped,
+      lastMove,
+      arrows,
+      badge,
+      hintSquare,
+      highlights,
+      animate,
+      interactive: true,
+    };
+  }
+}
+
+export function bindSharedModals(session, { onAfterTheme } = {}) {
+  const openModal = (m) => m?.classList.remove("hidden");
+  const closeModals = () => document.querySelectorAll(".modal").forEach((m) => m.classList.add("hidden"));
+
+  document.querySelectorAll(".modal-close, .modal-backdrop").forEach((el) => {
+    el.addEventListener("click", closeModals);
+  });
+
+  const themeSelect = document.getElementById("board-theme-select");
+  if (themeSelect) {
+    themeSelect.value = session.boardTheme;
+    themeSelect.addEventListener("change", () => {
+      session.applyBoardTheme(themeSelect.value);
+      if (onAfterTheme) onAfterTheme();
+    });
+  }
+
+  const soundBtn = document.getElementById("btn-sound-toggle");
+  if (soundBtn) {
+    const syncSoundBtn = () => {
+      const on = isSoundEnabled();
+      soundBtn.textContent = on ? "🔊 Sound" : "🔇 Muted";
+      soundBtn.classList.toggle("cc-btn-accent", on);
+      soundBtn.title = on ? "Click to mute chess sounds" : "Click to turn chess sounds on";
+    };
+    syncSoundBtn();
+    soundBtn.addEventListener("click", () => {
+      const nowOn = toggleSound();
+      syncSoundBtn();
+      if (nowOn) playMove();
+    });
+  }
+
+  // Chess.com / Lichess Fetch
+  const platformSelect = document.getElementById("platform-select");
+  const usernameInput = document.getElementById("username-input");
+  const fetchBtn = document.getElementById("fetch-games-btn");
+  const gamesModal = document.getElementById("games-modal");
+  const gamesModalTitle = document.getElementById("games-modal-title");
+  const gamesList = document.getElementById("games-list");
+
+  async function doFetchGames() {
+    const platform = platformSelect?.value || "chesscom";
+    const username = (usernameInput?.value || "").trim();
+    if (!username) {
+      alert("Enter a Chess.com or Lichess username first.");
+      return;
+    }
+    if (fetchBtn) {
+      fetchBtn.disabled = true;
+      fetchBtn.textContent = "Loading...";
+    }
+    try {
+      const data = await apiJson(`/api/games/${platform}/${encodeURIComponent(username)}?limit=20`);
+      if (gamesModalTitle) {
+        gamesModalTitle.textContent = `${platform === "chesscom" ? "Chess.com" : "Lichess"} games for ${username}`;
+      }
+      if (gamesList) {
+        gamesList.innerHTML = "";
+        if (!data.games?.length) {
+          gamesList.innerHTML = `<p class="muted">No standard games found for ${username}.</p>`;
+        } else {
+          data.games.forEach((g) => {
+            const item = document.createElement("div");
+            item.className = "game-item";
+            const wElo = g.white_elo ? ` (${g.white_elo})` : "";
+            const bElo = g.black_elo ? ` (${g.black_elo})` : "";
+            item.innerHTML = `
+              <div>
+                <div class="game-item-title">${g.white}${wElo} vs ${g.black}${bElo}</div>
+                <div class="game-item-sub">${g.result} • ${g.time_control || "standard"} • ${g.opening || "Opening"} • ${g.date}</div>
+              </div>
+              <button class="cc-btn cc-btn-xs cc-btn-green">Review</button>
+            `;
+            item.addEventListener("click", () => {
+              closeModals();
+              session.analyzePgn(g.pgn, username).catch((e) => alert(e.message));
+            });
+            gamesList.appendChild(item);
+          });
+        }
+      }
+      openModal(gamesModal);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      if (fetchBtn) {
+        fetchBtn.disabled = false;
+        fetchBtn.textContent = "Load";
+      }
+    }
+  }
+
+  fetchBtn?.addEventListener("click", doFetchGames);
+  usernameInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") doFetchGames();
+  });
+
+  // Paste PGN modal
+  const openPgnBtn = document.getElementById("open-pgn-btn");
+  const pgnModal = document.getElementById("pgn-modal");
+  const pgnTextarea = document.getElementById("pgn-textarea");
+  const pgnSampleBtn = document.getElementById("pgn-sample-btn");
+  const pgnOperaBtn = document.getElementById("pgn-opera-btn");
+  const pgnAnalyzeBtn = document.getElementById("pgn-analyze-btn");
+
+  openPgnBtn?.addEventListener("click", () => openModal(pgnModal));
+  pgnSampleBtn?.addEventListener("click", () => {
+    if (pgnTextarea) pgnTextarea.value = SAMPLE_GAMES.italian.pgn;
+  });
+  pgnOperaBtn?.addEventListener("click", () => {
+    if (pgnTextarea) pgnTextarea.value = SAMPLE_GAMES.opera.pgn;
+  });
+  pgnAnalyzeBtn?.addEventListener("click", () => {
+    const pgn = (pgnTextarea?.value || "").trim();
+    if (!pgn) return;
+    closeModals();
+    session.analyzePgn(pgn).catch((e) => alert(e.message));
+  });
+
+  // Recent / Cached Reviews modal
+  const openRecentBtn = document.getElementById("open-recent-btn");
+  const recentModal = document.getElementById("recent-modal");
+  const recentList = document.getElementById("recent-list");
+
+  openRecentBtn?.addEventListener("click", async () => {
+    openModal(recentModal);
+    if (!recentList) return;
+    recentList.innerHTML = `<p class="muted">Loading cached games...</p>`;
+    try {
+      const data = await apiJson("/api/reviews?limit=20");
+      recentList.innerHTML = "";
+      if (!data.reviews?.length) {
+        recentList.innerHTML = `<p class="muted">No analyzed games cached yet. Load a sample game or fetch from Chess.com!</p>`;
+        return;
+      }
+      data.reviews.forEach((r) => {
+        const item = document.createElement("div");
+        item.className = "game-item";
+        item.innerHTML = `
+          <div>
+            <div class="game-item-title">${r.white} (${r.white_accuracy}%) vs ${r.black} (${r.black_accuracy}%)</div>
+            <div class="game-item-sub">${r.result} • ${r.move_count} plies • ${r.opening || "Chess Game"}</div>
+          </div>
+          <button class="cc-btn cc-btn-xs cc-btn-green">Open</button>
+        `;
+        item.addEventListener("click", async () => {
+          closeModals();
+          try {
+            const full = await apiJson(`/api/reviews/${encodeURIComponent(r.game_hash)}`);
+            session.applyReview(full);
+          } catch (err) {
+            alert(err.message);
+          }
+        });
+        recentList.appendChild(item);
+      });
+    } catch (err) {
+      recentList.innerHTML = `<p class="muted">${err.message}</p>`;
+    }
+  });
+
+  // Settings Modal
+  const openSettingsBtn = document.getElementById("open-settings-btn");
+  const settingsModal = document.getElementById("settings-modal");
+  const settingsForm = document.getElementById("settings-form");
+  const settingApiKey = document.getElementById("setting-api-key");
+  const settingKeyStatus = document.getElementById("setting-key-status");
+  const settingModelSelect = document.getElementById("setting-model-select");
+  const customModelWrap = document.getElementById("custom-model-wrap");
+  const settingCustomModel = document.getElementById("setting-custom-model");
+  const settingDepth = document.getElementById("setting-depth");
+  const settingDepthVal = document.getElementById("setting-depth-val");
+
+  async function openSettingsModal() {
+    const s = await apiJson("/api/settings");
+    if (settingApiKey) settingApiKey.value = "";
+    if (settingKeyStatus) {
+      settingKeyStatus.textContent = s.openrouter_configured
+        ? "OpenRouter API key is saved in .env."
+        : "No OpenRouter API key saved (using engine-verified mode).";
+    }
+    const presets = ["meta/muse-ember-1.1:free", "meta/muse-ember"];
+    if (settingModelSelect) {
+      if (presets.includes(s.openrouter_model)) {
+        settingModelSelect.value = s.openrouter_model;
+        customModelWrap?.classList.add("hidden");
+      } else {
+        settingModelSelect.value = "custom";
+        customModelWrap?.classList.remove("hidden");
+        if (settingCustomModel) settingCustomModel.value = s.openrouter_model;
+      }
+    }
+    if (settingDepth) settingDepth.value = String(s.stockfish_depth || 16);
+    if (settingDepthVal) settingDepthVal.textContent = String(s.stockfish_depth || 16);
+    openModal(settingsModal);
+  }
+
+  openSettingsBtn?.addEventListener("click", openSettingsModal);
+  settingModelSelect?.addEventListener("change", () => {
+    customModelWrap?.classList.toggle("hidden", settingModelSelect.value !== "custom");
+  });
+  settingDepth?.addEventListener("input", () => {
+    if (settingDepthVal) settingDepthVal.textContent = settingDepth.value;
+  });
+
+  settingsForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const model =
+      settingModelSelect?.value === "custom"
+        ? (settingCustomModel?.value || "").trim()
+        : settingModelSelect?.value;
+    const payload = {
+      openrouter_model: model || "meta/muse-ember-1.1:free",
+      stockfish_depth: Number(settingDepth?.value || 16),
+    };
+    if (settingApiKey?.value.trim()) {
+      payload.openrouter_api_key = settingApiKey.value.trim();
+    }
+    await apiJson("/api/settings", { method: "POST", body: JSON.stringify(payload) });
+    session.explanations.clear();
+    session.summary = null;
+    closeModals();
+    await session.refreshHealth();
+    if (session.review) {
+      const m = session.getCurrentMove();
+      if (m) session.loadMoveExplanation(m);
+      session.loadGameSummary();
+    }
+  });
+
+  return { openModal, closeModals, openSettingsModal };
+}
+
+export {
+  formatMoveLabel,
+  formatMoveLabelHtml,
+  isSoundEnabled,
+  renderRichCoachHtml,
+  toFigurine,
+  toFigurineHtml,
+  toggleSound,
+};

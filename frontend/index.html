@@ -3,344 +3,404 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Chess Coach — Stockfish + Muse Ember 1.1</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <title>Chess Coach Studio — Stockfish + Grounded AI Coach</title>
+  <link rel="stylesheet" href="/static/chesscom_base.css?v=3" />
+  <link rel="stylesheet" href="/static/styles.css?v=3" />
 </head>
-<body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="brand-icon">♞</span>
-      <div>
-        <div class="brand-title">Chess Coach</div>
-        <div class="brand-sub" id="status-line">Checking Stockfish...</div>
-      </div>
+<body class="theme-green">
+  <header class="proto-topbar">
+    <div class="proto-brand-row">
+      <a href="/" class="proto-brand">
+        <span class="proto-logo">♞</span>
+        <div>
+          <div class="proto-title">Coach Studio</div>
+          <div class="proto-sub" id="status-line">Checking Stockfish...</div>
+        </div>
+      </a>
     </div>
 
-    <div class="import-bar">
+    <div class="proto-actions">
       <select id="platform-select" aria-label="Chess Platform">
         <option value="chesscom">Chess.com</option>
         <option value="lichess">Lichess</option>
       </select>
-      <input id="username-input" type="text" placeholder="Username (e.g. Hikaru)" />
-      <button id="fetch-games-btn" class="btn btn-primary">Load Games</button>
-      <button id="open-pgn-btn" class="btn btn-secondary">Paste PGN</button>
-      <button id="open-settings-btn" class="btn btn-secondary">Settings</button>
+      <input id="username-input" type="text" placeholder="Username" />
+      <button id="fetch-games-btn" class="cc-btn cc-btn-sm cc-btn-green">Load</button>
+      <button id="open-pgn-btn" class="cc-btn cc-btn-sm">Paste PGN</button>
+      <button id="open-recent-btn" class="cc-btn cc-btn-sm">Recent</button>
+      <button id="btn-sound-toggle" class="cc-btn cc-btn-sm cc-btn-accent" title="Toggle chess sounds">🔊 Sound</button>
+      <select id="board-theme-select" aria-label="Board Theme">
+        <option value="green">Green</option>
+        <option value="walnut">Walnut</option>
+        <option value="slate">Slate</option>
+      </select>
+      <button id="open-settings-btn" class="cc-btn cc-btn-sm">Settings</button>
     </div>
   </header>
 
-  <div id="progress-banner" class="progress-banner hidden">
-    <div class="progress-info">
+  <div id="progress-banner" class="cc-progress-banner hidden">
+    <div class="cc-progress-info">
       <span id="progress-stage">Analyzing with Stockfish...</span>
       <span id="progress-count">0 / 0</span>
     </div>
-    <div class="progress-track">
-      <div id="progress-fill" class="progress-fill" style="width: 0%"></div>
+    <div class="cc-progress-track">
+      <div id="progress-fill" class="progress-fill cc-progress-fill" style="width: 0%"></div>
     </div>
   </div>
 
-  <main class="workspace">
-    <!-- Left Column: Eval Bar + Always-Interactive Board + Sandbox & Bot Controls + Chart -->
-    <section class="board-column">
-      <div class="player-bar" id="top-player-bar">
-        <div class="player-meta">
-          <span class="color-dot black"></span>
-          <span class="player-name" id="top-player-name">Black</span>
-          <span class="player-elo" id="top-player-elo"></span>
+  <!-- Empty State Banner -->
+  <section id="empty-state" class="p2-empty">
+    <h2>Welcome to Coach Studio</h2>
+    <p>3-column widescreen workstation: Key Moments &amp; Eval on the left, interactive board in the center, and always-on 4-Pillar AI Coaching + Live Chat on the right.</p>
+    <div class="p2-empty-btns">
+      <button id="btn-load-opera" class="cc-btn cc-btn-green">Analyze Opera Game (Morphy 1858)</button>
+      <button id="btn-load-italian" class="cc-btn">Analyze Club Italian Game</button>
+    </div>
+  </section>
+
+  <main id="p2-studio" class="p2-studio hidden">
+    <!-- LEFT RAIL (290px): Scoreboard, Eval Chart, Moments / Move List -->
+    <aside class="p2-left-rail">
+      <div class="p2-card">
+        <div class="p2-score-grid">
+          <div class="p2-score-side white">
+            <span class="p2-score-name" id="p2-w-name">White</span>
+            <strong id="p2-w-acc">—</strong>
+            <small id="p2-w-rat">1200</small>
+          </div>
+          <div class="p2-score-mid">
+            <span class="muted">Accuracy</span>
+            <div id="p2-phase-minis" class="p2-phase-minis"></div>
+          </div>
+          <div class="p2-score-side black">
+            <span class="p2-score-name" id="p2-b-name">Black</span>
+            <strong id="p2-b-acc">—</strong>
+            <small id="p2-b-rat">1200</small>
+          </div>
         </div>
-        <span class="accuracy-pill hidden" id="top-player-acc"></span>
+        <details class="p2-tally-drawer">
+          <summary>Full 10-Row Classification Tally</summary>
+          <div id="p2-tally-table" class="p2-tally-table"></div>
+        </details>
       </div>
 
-      <div class="board-row">
-        <div class="eval-bar-wrap" title="Stockfish Evaluation">
-          <div class="eval-bar-black" id="eval-bar-black" style="height: 50%"></div>
-          <span class="eval-score-label" id="eval-score-label">0.0</span>
+      <div class="p2-card p2-chart-card">
+        <svg id="p2-eval-chart" class="cc-eval-chart" style="height:86px"></svg>
+      </div>
+
+      <div class="p2-card p2-feed-card">
+        <div class="p2-rail-tabs">
+          <button class="p2-rail-tab active" data-rail="moments">Key Moments</button>
+          <button class="p2-rail-tab" data-rail="moves">All Moves</button>
         </div>
 
-        <div class="board-stage">
+        <div id="rail-moments" class="p2-rail-pane">
+          <div id="p2-moments-feed" class="p2-moments-feed"></div>
+        </div>
+
+        <div id="rail-moves" class="p2-rail-pane hidden">
+          <div id="p2-filter-pills" class="p2-filter-pills"></div>
+          <div id="p2-moves-list" class="p2-moves-list"></div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- CENTER STAGE: Board + Player Bars + 1-by-1 Walkthrough + Practice Match HUD -->
+    <section class="p2-center-stage">
+      <div class="cc-player-bar">
+        <div class="cc-player-left">
+          <span class="cc-avatar-sq black" id="top-avatar">B</span>
+          <span class="cc-player-name" id="top-player-name">Black</span>
+          <span class="cc-player-elo" id="top-player-elo"></span>
+          <span class="captured-strip" id="top-captured"></span>
+          <span class="material-adv hidden" id="top-adv"></span>
+        </div>
+        <span class="cc-acc-pill hidden" id="top-player-acc"></span>
+      </div>
+
+      <div class="cc-board-row">
+        <div class="cc-eval-bar-wrap">
+          <div class="cc-eval-bar-black" id="eval-bar-black" style="height: 50%"></div>
+          <span class="cc-eval-score" id="eval-score-label">0.0</span>
+        </div>
+        <div class="cc-board-stage">
           <div id="chessboard" class="chessboard"></div>
         </div>
       </div>
 
-      <div class="player-bar" id="bottom-player-bar">
-        <div class="player-meta">
-          <span class="color-dot white"></span>
-          <span class="player-name" id="bottom-player-name">White</span>
-          <span class="player-elo" id="bottom-player-elo"></span>
+      <div class="cc-player-bar">
+        <div class="cc-player-left">
+          <span class="cc-avatar-sq white" id="bottom-avatar">W</span>
+          <span class="cc-player-name" id="bottom-player-name">White</span>
+          <span class="cc-player-elo" id="bottom-player-elo"></span>
+          <span class="captured-strip" id="bottom-captured"></span>
+          <span class="material-adv hidden" id="bottom-adv"></span>
         </div>
-        <span class="accuracy-pill hidden" id="bottom-player-acc"></span>
+        <span class="cc-acc-pill hidden" id="bottom-player-acc"></span>
       </div>
 
-      <div class="controls-bar">
-        <div class="nav-group">
-          <button id="btn-first" class="btn btn-icon" title="Start (Home)">|&lt;</button>
-          <button id="btn-prev" class="btn btn-icon" title="Previous (Left Arrow)">&lt;</button>
-          <button id="btn-next" class="btn btn-icon" title="Next (Right Arrow)">&gt;</button>
-          <button id="btn-last" class="btn btn-icon" title="End (End)">&gt;|</button>
-          <button id="btn-flip" class="btn btn-secondary" title="Flip Board (F)">Flip</button>
-          <button id="btn-draw-mode" class="btn btn-secondary btn-xs" title="Draw planning arrows on trackpad (D): 1-finger drag or tap two squares">Draw (D)</button>
-          <button id="btn-clear-draw" class="btn btn-secondary btn-xs hidden" title="Clear planning arrows (Esc)">Clear</button>
-          <span id="turn-pill" class="turn-pill">White to move</span>
+      <!-- Inline Retry Banner -->
+      <div id="p2-retry-box" class="cc-retry-banner hidden">
+        <div class="p2-retry-copy">
+          <strong id="p2-retry-title">Find a better move!</strong>
+          <div id="p2-retry-msg" class="muted">Play your candidate move on the board.</div>
         </div>
-
-        <div class="bot-controls">
-          <label class="bot-toggle" title="Computer replies automatically when you move pieces on the board">
-            <input type="checkbox" id="bot-autoreply" />
-            <span>Auto-Reply</span>
-          </label>
-          <select id="bot-elo-select" aria-label="Bot Elo" title="Computer Bot Strength">
-            <option value="400">Bot 400</option>
-            <option value="600">Bot 600</option>
-            <option value="800">Bot 800</option>
-            <option value="1000" selected>Bot 1000</option>
-            <option value="1200">Bot 1200</option>
-            <option value="1500">Bot 1500</option>
-            <option value="1800">Bot 1800</option>
-            <option value="2200">Bot 2200</option>
-            <option value="max">Bot Max</option>
-          </select>
-          <button id="btn-bot-move" class="btn btn-accent btn-xs" title="Have the bot play the next move">Bot Move</button>
+        <div class="p2-btn-row">
+          <button id="btn-retry-hint" class="cc-btn cc-btn-xs cc-btn-gold">Hint</button>
+          <button id="btn-retry-solution" class="cc-btn cc-btn-xs">Solution</button>
+          <button id="btn-retry-exit" class="cc-btn cc-btn-xs cc-btn-danger">Done</button>
         </div>
       </div>
 
-      <!-- Sandbox Branch Bar (shown whenever user moves pieces off the game line) -->
-      <div id="sandbox-bar" class="sandbox-bar hidden">
-        <div class="sandbox-line-wrap">
-          <span class="sandbox-badge">SANDBOX</span>
-          <span id="sandbox-line" class="sandbox-line"></span>
+      <!-- 1-by-1 Explain / Best Walkthrough Card -->
+      <div id="p2-walkthrough-card" class="p2-walkthrough-card hidden">
+        <div class="p2-wt-head">
+          <div class="p2-wt-title-wrap">
+            <span id="p2-wt-badge" class="p2-wt-badge explain">💡 EXPLAINING WHY IT HURTS</span>
+            <strong id="p2-wt-title">1-by-1 Walkthrough</strong>
+          </div>
+          <span id="p2-wt-counter" class="muted">Step 0 of 0</span>
         </div>
-        <div class="sandbox-actions">
-          <button id="btn-sandbox-undo" class="btn btn-xs btn-secondary">Undo</button>
-          <button id="btn-sandbox-explain" class="btn btn-xs btn-primary">Explain Move</button>
-          <button id="btn-sandbox-exit" class="btn btn-xs btn-danger">Back to Game</button>
+
+        <div id="p2-wt-steps" class="p2-wt-steps"></div>
+
+        <div class="p2-wt-narration-box">
+          <div id="p2-wt-narration" class="p2-wt-narration"></div>
+          <button id="btn-wt-ask-ai" class="cc-btn cc-btn-xs cc-btn-accent">Ask AI deeper about this step</button>
+        </div>
+
+        <div class="p2-wt-controls">
+          <div class="p2-btn-row">
+            <button id="btn-var-prev" class="cc-btn cc-btn-xs">&larr; Prev Step</button>
+            <button id="btn-var-autoplay" class="cc-btn cc-btn-xs cc-btn-accent">▶ Auto-Play</button>
+            <button id="btn-var-next" class="cc-btn cc-btn-xs cc-btn-green">Next Step &rarr;</button>
+          </div>
+          <button id="btn-var-exit" class="cc-btn cc-btn-xs cc-btn-danger">↩ Back to Game</button>
         </div>
       </div>
 
-      <div id="sandbox-explain-card" class="whatif-card hidden">
-        <div class="whatif-card-header">
-          <strong id="sandbox-explain-title">Sandbox Move Analysis</strong>
-          <button id="close-sandbox-explain" class="btn btn-xs btn-secondary">Close</button>
+      <!-- Intuitive Practice vs Bot Setup Panel -->
+      <div id="p2-practice-setup" class="p2-practice-setup hidden">
+        <div class="p2-ps-head">
+          <div>
+            <strong>🤖 Practice This Position vs Stockfish Bot</strong>
+            <div id="p2-ps-sub" class="muted">Play out this exact board against a bot of your choice. Your review stays saved—stop and return anytime.</div>
+          </div>
+          <button id="btn-ps-cancel" class="cc-btn cc-btn-xs">Cancel</button>
         </div>
-        <p id="sandbox-explain-text"></p>
+
+        <div class="p2-ps-section">
+          <span class="p2-ps-label">1. Choose Bot Strength (Elo)</span>
+          <div id="p2-elo-grid" class="p2-elo-grid"></div>
+        </div>
+
+        <div class="p2-ps-footer">
+          <div class="p2-ps-side-wrap">
+            <span class="p2-ps-label">2. Your Color</span>
+            <div class="p2-side-toggle">
+              <button type="button" class="p2-side-btn active" data-side="white">♔ White</button>
+              <button type="button" class="p2-side-btn" data-side="black">♚ Black</button>
+            </div>
+          </div>
+          <button id="btn-ps-start" class="cc-btn cc-btn-green">Start Practice Match &rarr;</button>
+        </div>
       </div>
 
-      <div id="variation-bar" class="variation-bar hidden">
-        <div class="variation-actions">
-          <button id="btn-retry-move" class="btn btn-xs btn-accent" title="Step back before this move so you can play a different move">Retry This Move</button>
-          <button id="btn-play-refutation" class="btn btn-xs btn-danger">Play Refutation</button>
-          <button id="btn-play-best" class="btn btn-xs btn-success">Play Best Line</button>
+      <!-- Active Practice Match HUD -->
+      <div id="p2-practice-hud" class="p2-practice-hud hidden">
+        <div class="p2-ph-top">
+          <div class="p2-ph-info">
+            <span class="p2-ph-badge">🤖 PRACTICE MATCH</span>
+            <strong id="p2-ph-title">Playing vs Club Bot (1000)</strong>
+            <span id="p2-ph-anchor" class="muted"></span>
+          </div>
+          <button id="btn-practice-stop" class="cc-btn cc-btn-xs cc-btn-danger">↩ Stop &amp; Return to Review</button>
         </div>
-        <div id="variation-stepper" class="variation-stepper hidden">
-          <span id="variation-label" class="variation-label"></span>
-          <button id="btn-var-prev" class="btn btn-xs">&lt;</button>
-          <button id="btn-var-next" class="btn btn-xs">&gt;</button>
-          <button id="btn-var-exit" class="btn btn-xs btn-secondary">Return to Game</button>
+        <div id="p2-ph-moves" class="p2-ph-moves"></div>
+        <div class="p2-ph-actions">
+          <button id="btn-ph-undo" class="cc-btn cc-btn-xs">Undo Turn</button>
+          <button id="btn-ph-explain" class="cc-btn cc-btn-xs cc-btn-green">💡 Explain My Move</button>
+          <button id="btn-ph-change-elo" class="cc-btn cc-btn-xs">Change Bot Elo</button>
         </div>
       </div>
 
-      <div class="chart-card">
-        <div class="chart-header">
-          <span>Plan arrows: Option+drag, Draw (D), or right-click</span>
-          <span class="chart-legend">
-            <i class="dot blunder"></i>Blunder
-            <i class="dot mistake"></i>Mistake
-            <i class="dot inaccuracy"></i>Inaccuracy
-          </span>
+      <!-- Free Sandbox Bar (when user drags pieces freely without Bot match) -->
+      <div id="sandbox-bar" class="cc-sandbox-bar hidden">
+        <div class="p2-sb-left">
+          <span class="p2-sb-tag">SANDBOX</span>
+          <span id="sandbox-line" class="p2-sb-line"></span>
         </div>
-        <svg id="eval-chart" class="eval-chart"></svg>
+        <div class="p2-btn-row">
+          <button id="btn-sandbox-undo" class="cc-btn cc-btn-xs">Undo</button>
+          <button id="btn-sandbox-explain" class="cc-btn cc-btn-xs cc-btn-green">💡 Explain Move</button>
+          <button id="btn-sandbox-exit" class="cc-btn cc-btn-xs cc-btn-danger">↩ Back to Game</button>
+        </div>
+      </div>
+
+      <div id="sandbox-explain-card" class="p2-sb-explain hidden">
+        <div class="p2-sb-explain-head">
+          <strong id="sandbox-explain-title">Move Analysis</strong>
+          <button id="close-sandbox-explain" class="cc-btn cc-btn-xs">Close</button>
+        </div>
+        <div id="sandbox-explain-text"></div>
+      </div>
+
+      <!-- Nav & Practice Launch Bar -->
+      <div class="p2-controls-bar">
+        <div class="p2-btn-row">
+          <button id="btn-first" class="cc-btn cc-btn-xs cc-btn-icon" title="Start (Home)">|&lt;</button>
+          <button id="btn-prev" class="cc-btn cc-btn-xs cc-btn-icon" title="Previous (Left)">&lt;</button>
+          <button id="btn-next" class="cc-btn cc-btn-xs cc-btn-green" title="Next (Right)">Next &gt;</button>
+          <button id="btn-last" class="cc-btn cc-btn-xs cc-btn-icon" title="End (End)">&gt;|</button>
+          <button id="btn-flip" class="cc-btn cc-btn-xs" title="Flip Board (F)">Flip</button>
+          <button id="btn-draw-mode" class="cc-btn cc-btn-xs" title="Draw Arrows (D)">Draw (D)</button>
+          <button id="btn-clear-draw" class="cc-btn cc-btn-xs hidden">Clear</button>
+          <span id="turn-pill" class="cc-turn-pill white">White</span>
+        </div>
+
+        <button id="btn-practice-open" class="cc-btn cc-btn-xs cc-btn-accent" title="Play out this position against a Stockfish bot of any Elo, then return to your review">
+          🤖 Practice vs Bot
+        </button>
       </div>
     </section>
 
-    <!-- Right Column: Moves (Chesskit-style) / Coach / Summary -->
-    <section class="panel-column">
-      <div class="tabs">
-        <button class="tab active" data-tab="moves">Moves</button>
-        <button class="tab" data-tab="coach">Coach</button>
-        <button class="tab" data-tab="summary">Summary</button>
-      </div>
-
-      <!-- Empty Welcome State -->
-      <div id="empty-state" class="empty-state">
-        <h2>Ready to review your games</h2>
-        <p>
-          Fetch your recent games from <strong>Chess.com</strong> or <strong>Lichess</strong> above,
-          paste a PGN, or try a built-in sample game. You can also drag or click pieces on the board
-          at any time to explore lines and play against an adjustable-Elo Stockfish bot.
-        </p>
-        <div class="empty-actions">
-          <button id="load-sample-btn" class="btn btn-primary">Analyze Sample Game</button>
-          <button id="empty-settings-btn" class="btn btn-secondary">Configure OpenRouter Key</button>
-        </div>
-      </div>
-
-      <!-- Moves Tab (Chesskit-inspired move-by-move + Coach Insight + Top 3 Lines) -->
-      <div id="tab-moves" class="tab-pane hidden">
-        <div class="ck-top-grid">
-          <!-- Left: Accuracy, Rating, Opening, Verdict & Compact Coach Insight -->
-          <div class="ck-overview-card">
-            <div class="ck-metrics-grid">
-              <div class="ck-metric-row">
-                <span class="ck-metric-val white-pill" id="moves-white-acc">—</span>
-                <span class="ck-metric-label">Accuracy</span>
-                <span class="ck-metric-val black-pill" id="moves-black-acc">—</span>
-              </div>
-              <div class="ck-metric-row">
-                <span class="ck-metric-val white-pill" id="moves-white-rating">—</span>
-                <span class="ck-metric-label">Game Rating</span>
-                <span class="ck-metric-val black-pill" id="moves-black-rating">—</span>
-              </div>
-            </div>
-
-            <div id="ck-opening" class="ck-opening"></div>
-            <div id="ck-verdict" class="ck-verdict">Select or step through a move to see its evaluation.</div>
-
-            <div id="ck-coach-snippet" class="ck-coach-snippet hidden">
-              <div class="ck-snippet-head">
-                <span class="ck-snippet-tag" id="ck-snippet-mode">Coach Insight</span>
-                <button id="btn-open-full-coach" class="btn btn-xs btn-secondary">Full Coach &amp; Chat &rarr;</button>
-              </div>
-              <strong id="ck-snippet-title"></strong>
-              <p id="ck-snippet-body"></p>
+    <!-- RIGHT AI CO-PILOT COLUMN (400px): Chess.com Explain/Best + Always-On Best Callout + 4 Pillars + Pinned Chat -->
+    <aside class="p2-copilot-col">
+      <div class="p2-verdict-header">
+        <div class="p2-verdict-top">
+          <div class="p2-verdict-title">
+            <span id="p2-cls-badge"></span>
+            <div>
+              <div id="p2-move-label" class="p2-move-label">Starting Position</div>
+              <div id="p2-eval-shift" class="muted">Select a move or step forward</div>
             </div>
           </div>
-
-          <!-- Right: Live Top 3 Engine Lines -->
-          <div class="ck-lines-card">
-            <div class="ck-lines-header">
-              <span>Top Engine Lines</span>
-              <span id="ck-lines-status" class="muted"></span>
-            </div>
-            <div id="ck-lines-list" class="ck-lines-list">
-              <p class="muted">Waiting for position...</p>
-            </div>
-          </div>
+          <span id="p2-mode-pill" class="p2-mode-pill">Coach</span>
         </div>
 
-        <div class="ck-bottom-grid">
-          <div class="ck-moves-wrap">
-            <div id="moves-list" class="moves-list"></div>
+        <!-- Chess.com Action Bar -->
+        <div class="p2-verdict-actions">
+          <button id="btn-explain-1by1" class="cc-btn cc-btn-xs cc-btn-accent" title="Walk through why this move hurts step-by-step">💡 Explain</button>
+          <button id="btn-best-1by1" class="cc-btn cc-btn-xs cc-btn-green" title="See the best move, why it works, and walk through 1-by-1">★ Best</button>
+          <button id="btn-retry-move" class="cc-btn cc-btn-xs cc-btn-gold" title="Try finding a better move on the board">↻ Retry</button>
+          <button id="btn-next-key" class="cc-btn cc-btn-xs" title="Jump to next critical moment (Space)">Next Key &rarr;</button>
+        </div>
+
+        <!-- Default Always-On Best Move Callout -->
+        <div id="p2-best-callout" class="p2-best-callout hidden">
+          <div class="p2-best-top">
+            <span id="p2-best-title" class="p2-best-title"></span>
+            <button id="btn-best-preview" class="cc-btn cc-btn-xs cc-btn-green">Preview 1-by-1 &rarr;</button>
           </div>
-          <div class="ck-breakdown-wrap">
-            <div class="ck-breakdown-head">
-              <span id="bd-white-name">White</span>
-              <span>Moves</span>
-              <span id="bd-black-name">Black</span>
-            </div>
-            <div id="ck-breakdown-rows" class="ck-breakdown-rows"></div>
-          </div>
+          <div id="p2-best-why" class="p2-best-why"></div>
         </div>
       </div>
 
-      <!-- Dedicated Coach Tab -->
-      <div id="tab-coach" class="tab-pane hidden">
-        <div class="critical-nav">
-          <div class="critical-controls">
-            <button id="btn-prev-mistake" class="btn btn-xs btn-secondary">&lt; Prev Mistake</button>
-            <span id="critical-counter" class="critical-counter">Critical Moments</span>
-            <button id="btn-next-mistake" class="btn btn-xs btn-secondary">Next Mistake &gt;</button>
+      <div id="p2-notice" class="cc-notice hidden"></div>
+
+      <div class="p2-copilot-scroll">
+        <div class="p2-headline-box" id="p2-headline">Step to any move for your grounded AI lesson.</div>
+
+        <!-- Always-Visible 4-Pillar Lesson Cards -->
+        <div class="p2-pillars" id="p2-pillars">
+          <div class="p2-pillar pillar-hurts">
+            <span class="p2-pillar-tag">Why It Hurts / Works</span>
+            <div id="p2-why" class="p2-pillar-body">—</div>
           </div>
-          <div id="critical-chips" class="critical-chips"></div>
+          <div class="p2-pillar pillar-leads">
+            <span class="p2-pillar-tag">What It Leads To</span>
+            <div id="p2-leads" class="p2-pillar-body">—</div>
+          </div>
+          <div class="p2-pillar pillar-instead">
+            <span class="p2-pillar-tag">What To Play Instead</span>
+            <div id="p2-instead" class="p2-pillar-body">—</div>
+          </div>
+          <div class="p2-pillar pillar-lesson">
+            <span class="p2-pillar-tag">Learning Moment</span>
+            <div id="p2-lesson" class="p2-pillar-body">—</div>
+          </div>
         </div>
 
-        <div id="move-banner" class="move-banner">
-          <div class="move-banner-main">
-            <span id="move-title" class="move-title">Starting Position</span>
-            <span id="move-badge" class="badge hidden"></span>
-          </div>
-          <div id="move-sub" class="move-sub">Step through moves or jump to a critical mistake.</div>
-        </div>
+        <!-- Collapsible Top 3 Engine Lines -->
+        <details class="p2-drawer" open>
+          <summary>
+            <span>Top 3 Stockfish Lines</span>
+            <span id="p2-lines-status" class="muted">MultiPV=3</span>
+          </summary>
+          <div id="p2-lines-list" class="p2-lines-list"></div>
+        </details>
 
-        <div id="coach-notice" class="notice-banner hidden"></div>
-
-        <div id="coach-card" class="coach-card hidden">
-          <div class="coach-card-header">
-            <h3 id="coach-headline"></h3>
-            <span id="coach-mode-pill" class="mode-pill"></span>
-          </div>
-
-          <div class="lesson-block">
-            <div class="lesson-label">Why It Hurts / Works</div>
-            <p id="coach-why"></p>
-          </div>
-
-          <div class="lesson-block">
-            <div class="lesson-label">What It Leads To</div>
-            <p id="coach-leads"></p>
-          </div>
-
-          <div class="lesson-block">
-            <div class="lesson-label">What To Play Instead</div>
-            <p id="coach-instead"></p>
-          </div>
-
-          <div class="lesson-block takeaway">
-            <div class="lesson-label">Learning Moment</div>
-            <p id="coach-lesson"></p>
-          </div>
-
-          <details class="facts-drawer">
-            <summary>Verified Stockfish &amp; Board Facts (anti-hallucination data)</summary>
-            <pre id="facts-json"></pre>
-          </details>
-        </div>
-
-        <div class="ask-box">
-          <div class="ask-header">Ask the Coach (uses current board or Sandbox position — e.g. "What if I played Bg5?")</div>
-          <div id="ask-thread" class="ask-thread"></div>
-          <form id="ask-form" class="ask-form">
-            <input
-              id="ask-input"
-              type="text"
-              placeholder="e.g. Why couldn't I take the pawn? or What if I played O-O?"
-            />
-            <button type="submit" class="btn btn-primary">Ask</button>
-          </form>
-        </div>
+        <!-- Collapsible Verified Engine Facts -->
+        <details class="p2-drawer">
+          <summary><span>Verified Engine Facts (Anti-Hallucination)</span></summary>
+          <pre id="p2-facts-json" class="p2-facts-pre"></pre>
+        </details>
       </div>
 
-      <!-- Summary Tab -->
-      <div id="tab-summary" class="tab-pane hidden">
-        <div id="summary-content" class="summary-content">
-          <p class="muted">Loading game summary...</p>
+      <!-- Pinned Always-On AI Chat Dock -->
+      <div class="p2-chat-dock">
+        <div class="p2-chat-head">
+          <span>AI Coach Co-Pilot</span>
+          <div class="p2-quick-chips">
+            <button class="cc-btn cc-btn-xs p2-chip" data-q="Why was this move weak or strong?">Why weak?</button>
+            <button class="cc-btn cc-btn-xs p2-chip" data-q="Explain the best move here in plain English.">Best move?</button>
+            <button class="cc-btn cc-btn-xs p2-chip" data-q="What is the main threat in this position?">Threat?</button>
+          </div>
         </div>
+        <div id="p2-chat-thread" class="cc-chat-thread p2-chat-thread"></div>
+        <form id="p2-chat-form" class="p2-chat-form">
+          <input id="p2-chat-input" type="text" placeholder="Ask coach or test 'What if I played Bg5?'" />
+          <button type="submit" class="cc-btn cc-btn-green cc-btn-sm">Send</button>
+        </form>
       </div>
-    </section>
+    </aside>
   </main>
 
-  <!-- Games Picker Modal -->
+  <!-- Modals -->
   <div id="games-modal" class="modal hidden">
     <div class="modal-backdrop"></div>
     <div class="modal-card modal-wide">
       <div class="modal-header">
         <h3 id="games-modal-title">Recent Games</h3>
-        <button class="btn btn-xs btn-secondary modal-close">&times;</button>
+        <button class="cc-btn cc-btn-xs modal-close">&times;</button>
       </div>
       <div id="games-list" class="games-list"></div>
     </div>
   </div>
 
-  <!-- Paste PGN Modal -->
   <div id="pgn-modal" class="modal hidden">
     <div class="modal-backdrop"></div>
     <div class="modal-card">
       <div class="modal-header">
         <h3>Paste PGN</h3>
-        <button class="btn btn-xs btn-secondary modal-close">&times;</button>
+        <button class="cc-btn cc-btn-xs modal-close">&times;</button>
       </div>
-      <textarea id="pgn-textarea" rows="10" placeholder="[Event &quot;...&quot;]&#10;1. e4 e5 2. Nf3 Nc6 ..."></textarea>
+      <textarea id="pgn-textarea" rows="9" placeholder="[Event &quot;...&quot;]&#10;1. e4 e5 ..."></textarea>
       <div class="modal-footer">
-        <button id="pgn-sample-btn" class="btn btn-secondary">Insert Sample Game</button>
-        <button id="pgn-analyze-btn" class="btn btn-primary">Analyze Game</button>
+        <button id="pgn-opera-btn" class="cc-btn cc-btn-sm">Opera Game</button>
+        <button id="pgn-sample-btn" class="cc-btn cc-btn-sm">Club Italian</button>
+        <button id="pgn-analyze-btn" class="cc-btn cc-btn-green">Analyze Game</button>
       </div>
     </div>
   </div>
 
-  <!-- Settings Modal -->
+  <div id="recent-modal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3>Cached Game Reviews</h3>
+        <button class="cc-btn cc-btn-xs modal-close">&times;</button>
+      </div>
+      <div id="recent-list" class="games-list"></div>
+    </div>
+  </div>
+
   <div id="settings-modal" class="modal hidden">
     <div class="modal-backdrop"></div>
     <div class="modal-card">
       <div class="modal-header">
         <h3>Coach &amp; Engine Settings</h3>
-        <button class="btn btn-xs btn-secondary modal-close">&times;</button>
+        <button class="cc-btn cc-btn-xs modal-close">&times;</button>
       </div>
       <form id="settings-form" class="settings-form">
         <label>
@@ -348,7 +408,6 @@
           <input id="setting-api-key" type="password" placeholder="sk-or-v1-..." autocomplete="off" />
           <small id="setting-key-status" class="muted"></small>
         </label>
-
         <label>
           <span>AI Model Preset</span>
           <select id="setting-model-select">
@@ -357,25 +416,21 @@
             <option value="custom">Custom OpenRouter Model ID...</option>
           </select>
         </label>
-
         <label id="custom-model-wrap" class="hidden">
           <span>Custom OpenRouter Model ID</span>
           <input id="setting-custom-model" type="text" placeholder="provider/model-name" />
         </label>
-
         <label>
           <span>Stockfish Depth: <strong id="setting-depth-val">16</strong></span>
           <input id="setting-depth" type="range" min="10" max="22" step="1" value="16" />
-          <small class="muted">14–16 is ideal on MacBook Air M1 (fast &amp; accurate). 18+ takes longer.</small>
         </label>
-
         <div class="modal-footer">
-          <button type="submit" class="btn btn-primary">Save Settings</button>
+          <button type="submit" class="cc-btn cc-btn-green">Save Settings</button>
         </div>
       </form>
     </div>
   </div>
 
-  <script type="module" src="/static/app.js"></script>
+  <script type="module" src="/static/app.js?v=3"></script>
 </body>
 </html>

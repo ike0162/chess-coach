@@ -746,8 +746,16 @@ def build_deterministic_explanation(facts: dict[str, Any]) -> dict[str, str]:
     best_reasons = facts.get("best_move_reasons") or []
     loss = facts.get("win_prob_loss", 0)
 
-    if cls in ("Best", "Excellent", "Book"):
-        headline = f"{played_san} is a strong {facts['phase']} move"
+    if cls in ("Brilliant", "Great", "Best", "Excellent", "Good", "Book"):
+        if cls == "Brilliant":
+            headline = f"Brilliant sacrifice! {played_san} finds a winning tactical idea"
+            lesson = "Look for bold sacrifices when opponent pieces are overloaded or the king is exposed."
+        elif cls == "Great":
+            headline = f"Great move! {played_san} is the only move that keeps control"
+            lesson = "In sharp positions, calculate carefully to find the single move that holds or wins."
+        else:
+            headline = f"{played_san} is a strong {facts['phase']} move"
+            lesson = "Keep checking forcing responses and piece coordination on every turn."
         why = f"{facts['move_description']}."
         if best_reasons:
             why += f" It {' and '.join(best_reasons[:2])}."
@@ -757,7 +765,6 @@ def build_deterministic_explanation(facts: dict[str, Any]) -> dict[str, str]:
             else "Keeps your position solid with no tactical weaknesses."
         )
         instead = f"{played_san} already matches the top engine choice."
-        lesson = "Keep checking forcing responses and piece coordination on every turn."
         return {
             "headline": headline,
             "why_it_hurts": why,

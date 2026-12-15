@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from fastapi.testclient import TestClient
 
@@ -102,3 +103,37 @@ def test_api_end_to_end(monkeypatch, tmp_path):
         )
         assert bot_only.status_code == 200
         assert bot_only.json()["bot_move_san"]
+
+        # 8. Reviews listing & fetch by hash
+        rev_list = client.get("/api/reviews")
+        assert rev_list.status_code == 200
+        assert any(r["game_hash"] == game_hash for r in rev_list.json()["reviews"])
+
+        rev_one = client.get(f"/api/reviews/{game_hash}")
+        assert rev_one.status_code == 200
+        assert rev_one.json()["game_hash"] == game_hash
+        assert client.get("/api/reviews/nonexistent_hash_123").status_code == 404
+
+
+def test_frontend_route_and_static_assets():
+    with TestClient(app) as client:
+        resp = client.get("/")
+        assert resp.status_code == 200
+        assert "no-store" in resp.headers.get("cache-control", "")
+
+        assets = set(re.findall(r'(?:href|src)="(/static/[^"]+)"', resp.text))
+        assert len(assets) > 0
+        for asset in assets:
+            aresp = client.get(asset)
+            assert aresp.status_code == 200, f"Asset {asset} returned {aresp.status_code}"
+            assert "no-store" in aresp.headers.get("cache-control", "")
+
+        assert client.get("/static/sounds.js?v=3").status_code == 200
+
+        redir = client.get("/proto/2", follow_redirects=False)
+        assert redir.status_code in (302, 307)
+        assert redir.headers.get("location") == "/"
+
+        assert client.get("/proto/1").status_code == 404
+        assert client.get("/proto/3").status_code == 404
+        assert client.get("/legacy").status_code == 404
