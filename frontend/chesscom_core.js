@@ -234,7 +234,11 @@ export function formatEvalText(cp, mate) {
 const FILES = ["a", "b", "c", "d", "e", "f", "g", "h"];
 
 export function applyUciToFen(fen, uci) {
+  const parts = (fen || START_FEN).trim().split(/\s+/);
+  let castling = parts[2] || "-";
   const { grid, turn } = parseFenBoard(fen);
+  const fromSq = uci.slice(0, 2);
+  const toSq = uci.slice(2, 4);
   const fromFile = FILES.indexOf(uci[0]);
   const fromRank = Number(uci[1]);
   const toFile = FILES.indexOf(uci[2]);
@@ -244,6 +248,24 @@ export function applyUciToFen(fen, uci) {
 
   let piece = grid[fromRow]?.[fromFile];
   if (!piece) return fen;
+  const movingPiece = piece;
+
+  if (castling !== "-") {
+    if (movingPiece === "K" || fromSq === "e1") castling = castling.replace(/[KQ]/g, "");
+    if (movingPiece === "k" || fromSq === "e8") castling = castling.replace(/[kq]/g, "");
+    if (fromSq === "h1" || toSq === "h1") castling = castling.replace("K", "");
+    if (fromSq === "a1" || toSq === "a1") castling = castling.replace("Q", "");
+    if (fromSq === "h8" || toSq === "h8") castling = castling.replace("k", "");
+    if (fromSq === "a8" || toSq === "a8") castling = castling.replace("q", "");
+    if (!castling) castling = "-";
+  }
+
+  let ep = "-";
+  if (movingPiece === "P" && fromRank === 2 && toRank === 4) {
+    ep = `${FILES[fromFile]}3`;
+  } else if (movingPiece === "p" && fromRank === 7 && toRank === 5) {
+    ep = `${FILES[fromFile]}6`;
+  }
 
   const targetBefore = grid[toRow]?.[toFile];
   if ((piece === "P" || piece === "p") && fromFile !== toFile && !targetBefore) {
@@ -291,7 +313,7 @@ export function applyUciToFen(fen, uci) {
   });
 
   const nextTurn = turn === "white" ? "b" : "w";
-  return `${fenRows.join("/")} ${nextTurn} - - 0 1`;
+  return `${fenRows.join("/")} ${nextTurn} ${castling} ${ep} 0 1`;
 }
 
 const START_COUNTS = { q: 1, r: 2, b: 2, n: 2, p: 8 };

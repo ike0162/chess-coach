@@ -129,6 +129,21 @@ def test_frontend_route_and_static_assets():
             assert "no-store" in aresp.headers.get("cache-control", "")
 
         assert client.get("/static/sounds.js?v=3").status_code == 200
+        assert client.get("/static/chess_rules.js?v=3").status_code == 200
+        lr_resp = client.get("/static/layout_resizer.js?v=4")
+        assert lr_resp.status_code == 200
+        assert "no-store" in lr_resp.headers.get("cache-control", "")
+
+        for hid in (
+            "resizer-chat-dock",
+            "resizer-left-col",
+            "resizer-right-col",
+            "resizer-board",
+            "resizer-eval-chart",
+            "resizer-feed-card",
+            "btn-reset-layout",
+        ):
+            assert hid in resp.text, f"Missing resize element {hid} in index.html"
 
         redir = client.get("/proto/2", follow_redirects=False)
         assert redir.status_code in (302, 307)

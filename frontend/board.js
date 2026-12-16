@@ -1,4 +1,5 @@
 import { PIECE_SVGS } from "/static/pieces.js?v=3";
+import { getLegalTargetsForSquare } from "/static/chess_rules.js?v=3";
 
 const FILES = ["a", "b", "c", "d", "e", "f", "g", "h"];
 
@@ -69,6 +70,7 @@ export class ChessBoardView {
     this.interactive = true;
     this.selectedSquare = null;
     this.dragFromSquare = null;
+    this._dragLegalTargets = null;
 
     this._bindAnnotationEvents();
     this.render();
@@ -137,6 +139,8 @@ export class ChessBoardView {
 
       e.preventDefault();
       this.selectedSquare = null;
+      const gridEl = this.container.querySelector(".board-grid");
+      if (gridEl) this._applySelectionVisuals(gridEl);
       this.drawDrag = {
         fromSq: sq,
         currentSq: sq,
@@ -223,6 +227,42 @@ export class ChessBoardView {
     this.render();
   }
 
+  clearSelection() {
+    if (this.selectedSquare !== null) {
+      this.selectedSquare = null;
+      this.render();
+    }
+  }
+
+  _getLegalTargets(sqName) {
+    if (!sqName || !this.interactive || this.drawMode) return new Set();
+    return getLegalTargetsForSquare(this.fen, sqName);
+  }
+
+  _applySelectionVisuals(gridEl) {
+    if (!gridEl) return;
+    const legalTargets = this._getLegalTargets(this.selectedSquare);
+    gridEl.querySelectorAll(".square").forEach((sqEl) => {
+      const sq = sqEl.dataset.square;
+      sqEl.querySelectorAll(".move-hint").forEach((el) => el.remove());
+      sqEl.classList.toggle("selected", sq === this.selectedSquare);
+      const isLegal = legalTargets.has(sq);
+      sqEl.classList.toggle("legal-target", isLegal);
+      if (isLegal) {
+        const hasPiece = Boolean(sqEl.querySelector(".piece"));
+        const hint = document.createElement("div");
+        if (hasPiece) {
+          hint.className = "move-hint move-hint-capture";
+          hint.innerHTML =
+            '<svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="44" fill="none" stroke="currentColor" stroke-width="9"/></svg>';
+        } else {
+          hint.className = "move-hint move-hint-dot";
+        }
+        sqEl.appendChild(hint);
+      }
+    });
+  }
+
   clearAnnotations() {
     const hadAny = this.hasAnnotations() || this.drawClickStart !== null;
     this.userArrows = [];
@@ -284,6 +324,7 @@ export class ChessBoardView {
     }
     this.selectedSquare = null;
     this.dragFromSquare = null;
+    this._dragLegalTargets = null;
     this.render();
     this.onSquareMove(`${fromSq}${toSq}${promo}`);
   }
@@ -321,7 +362,13 @@ export class ChessBoardView {
       return;
     }
 
-    this._emitMove(this.selectedSquare, sqName);
+    const legalTargets = this._getLegalTargets(this.selectedSquare);
+    if (legalTargets.has(sqName)) {
+      this._emitMove(this.selectedSquare, sqName);
+    } else {
+      this.selectedSquare = null;
+      this.render();
+    }
   }
 
   _renderArrowsOverlay() {
@@ -496,6 +543,8 @@ export class ChessBoardView {
               }
               this.dragFromSquare = sqName;
               this.selectedSquare = sqName;
+              this._dragLegalTargets = this._getLegalTargets(sqName);
+              this._applySelectionVisuals(gridEl);
               if (e.dataTransfer) {
                 e.dataTransfer.setData("text/plain", sqName);
                 e.dataTransfer.effectAllowed = "move";
@@ -503,6 +552,7 @@ export class ChessBoardView {
             });
             pieceEl.addEventListener("dragend", () => {
               this.dragFromSquare = null;
+              this._dragLegalTargets = null;
               gridEl.querySelectorAll(".drag-over").forEach((el) => el.classList.remove("drag-over"));
             });
           }
@@ -512,7 +562,9 @@ export class ChessBoardView {
         sqEl.addEventListener("dragover", (e) => {
           if (!this.interactive || this.drawMode || !this.dragFromSquare) return;
           e.preventDefault();
-          sqEl.classList.add("drag-over");
+          if (!this._dragLegalTargets || this._dragLegalTargets.has(sqName)) {
+            sqEl.classList.add("drag-over");
+          }
         });
         sqEl.addEventListener("dragleave", () => {
           sqEl.classList.remove("drag-over");
@@ -522,8 +574,14 @@ export class ChessBoardView {
           e.preventDefault();
           sqEl.classList.remove("drag-over");
           const fromSq = this.dragFromSquare || e.dataTransfer?.getData("text/plain");
-          if (fromSq && fromSq !== sqName) {
+          if (fromSq && fromSq !== sqName && this._getLegalTargets(fromSq).has(sqName)) {
+            this._dragLegalTargets = null;
             this._emitMove(fromSq, sqName);
+          } else {
+            this.selectedSquare = null;
+            this.dragFromSquare = null;
+            this._dragLegalTargets = null;
+            this.render();
           }
         });
 
@@ -543,6 +601,7 @@ export class ChessBoardView {
     }
 
     this.container.appendChild(gridEl);
+    this._applySelectionVisuals(gridEl);
     this._renderArrowsOverlay();
 
     if (this._pendingAnimation) {

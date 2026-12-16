@@ -1,4 +1,5 @@
 import { ChessBoardView } from "/static/board.js?v=3";
+import { initLayoutResizer } from "/static/layout_resizer.js?v=4";
 import {
   BOT_TIERS,
   CLS_META,
@@ -178,6 +179,10 @@ const session = new ChesscomSession({
       renderFilterPills();
       renderMomentsFeed();
       renderMovesList();
+      requestAnimationFrame(() => {
+        layoutResizer.applyLayout();
+        renderChart();
+      });
       return;
     }
     if (
@@ -232,6 +237,18 @@ const boardView = new ChessBoardView(els.boardContainer, {
 });
 
 bindSharedModals(session);
+
+const layoutResizer = initLayoutResizer({
+  studioEl: els.studio,
+  centerStageEl: document.querySelector(".p2-center-stage"),
+  copilotColEl: document.querySelector(".p2-copilot-col"),
+  verdictHeaderEl: document.querySelector(".p2-verdict-header"),
+  noticeEl: els.notice,
+  evalChartEl: els.evalChart,
+  topbarResetBtn: document.getElementById("btn-reset-layout"),
+  settingsResetBtn: document.getElementById("btn-settings-reset-layout"),
+  onChartResize: () => renderChart(),
+});
 
 function renderEloGrid() {
   els.eloGrid.innerHTML = "";
@@ -314,12 +331,14 @@ function renderLeftScoreboard() {
 
 function renderChart() {
   if (!session.review) return;
+  const w = Math.max(200, Math.round(els.evalChart.clientWidth || 270));
+  const h = Math.max(52, Math.round(els.evalChart.clientHeight || 86));
   renderChesscomEvalChart(
     els.evalChart,
     session.review.moves,
     session.ply,
     (p) => session.goToPly(p),
-    { height: 86 }
+    { width: w, height: h }
   );
 }
 
@@ -883,6 +902,7 @@ document.querySelectorAll(".p2-chip").forEach((btn) => {
 document.addEventListener("keydown", (e) => {
   const tag = (document.activeElement?.tagName || "").toLowerCase();
   if (tag === "input" || tag === "textarea" || tag === "select") return;
+  if (document.activeElement?.matches(".p2-resizer, .p2-board-resizer")) return;
   if (e.key === "ArrowLeft") {
     if (session.sandbox) session.undoSandboxMove(true);
     else if (session.variation) session.stepVariation(-1);
@@ -903,6 +923,7 @@ document.addEventListener("keydown", (e) => {
     toggleDrawMode();
   } else if (e.key === "Escape") {
     if (boardView.drawMode) toggleDrawMode(false);
+    boardView.clearSelection();
     boardView.clearAnnotations();
     els.practiceSetup.classList.add("hidden");
   }

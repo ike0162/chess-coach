@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Chess Coach Studio — Stockfish + Grounded AI Coach</title>
   <link rel="stylesheet" href="/static/chesscom_base.css?v=3" />
-  <link rel="stylesheet" href="/static/styles.css?v=3" />
+  <link rel="stylesheet" href="/static/styles.css?v=4" />
 </head>
 <body class="theme-green">
   <header class="proto-topbar">
@@ -34,6 +34,7 @@
         <option value="walnut">Walnut</option>
         <option value="slate">Slate</option>
       </select>
+      <button id="btn-reset-layout" class="cc-btn cc-btn-sm hidden" title="Reset panel and board sizes to defaults">Reset Layout</button>
       <button id="open-settings-btn" class="cc-btn cc-btn-sm">Settings</button>
     </div>
   </header>
@@ -85,7 +86,8 @@
       </div>
 
       <div class="p2-card p2-chart-card">
-        <svg id="p2-eval-chart" class="cc-eval-chart" style="height:86px"></svg>
+        <svg id="p2-eval-chart" class="cc-eval-chart"></svg>
+        <div id="resizer-eval-chart" class="p2-resizer p2-resizer-row p2-resizer-card-bottom" role="separator" aria-orientation="horizontal" aria-label="Resize evaluation graph height" tabindex="0" title="Drag to resize eval graph (double-click to reset)"></div>
       </div>
 
       <div class="p2-card p2-feed-card">
@@ -102,8 +104,11 @@
           <div id="p2-filter-pills" class="p2-filter-pills"></div>
           <div id="p2-moves-list" class="p2-moves-list"></div>
         </div>
+        <div id="resizer-feed-card" class="p2-resizer p2-resizer-row p2-resizer-card-bottom" role="separator" aria-orientation="horizontal" aria-label="Resize move list height" tabindex="0" title="Drag to resize move list (double-click to reset)"></div>
       </div>
     </aside>
+
+    <div id="resizer-left-col" class="p2-resizer p2-resizer-col" role="separator" aria-orientation="vertical" aria-label="Resize left panel width" tabindex="0" title="Drag to resize left panel (double-click to reset)"></div>
 
     <!-- CENTER STAGE: Board + Player Bars + 1-by-1 Walkthrough + Practice Match HUD -->
     <section class="p2-center-stage">
@@ -125,6 +130,7 @@
         </div>
         <div class="cc-board-stage">
           <div id="chessboard" class="chessboard"></div>
+          <div id="resizer-board" class="p2-board-resizer" role="separator" aria-label="Resize chessboard" tabindex="0" title="Drag corner to resize board (double-click to reset)"></div>
         </div>
       </div>
 
@@ -264,6 +270,8 @@
       </div>
     </section>
 
+    <div id="resizer-right-col" class="p2-resizer p2-resizer-col" role="separator" aria-orientation="vertical" aria-label="Resize AI coach panel width" tabindex="0" title="Drag to resize AI coach panel (double-click to reset)"></div>
+
     <!-- RIGHT AI CO-PILOT COLUMN (400px): Chess.com Explain/Best + Always-On Best Callout + 4 Pillars + Pinned Chat -->
     <aside class="p2-copilot-col">
       <div class="p2-verdict-header">
@@ -336,6 +344,8 @@
           <pre id="p2-facts-json" class="p2-facts-pre"></pre>
         </details>
       </div>
+
+      <div id="resizer-chat-dock" class="p2-resizer p2-resizer-row p2-resizer-chat" role="separator" aria-orientation="horizontal" aria-label="Resize AI Coach Co-Pilot height" tabindex="0" title="Drag up or down to resize AI Coach Co-Pilot (double-click to reset)"></div>
 
       <!-- Pinned Always-On AI Chat Dock -->
       <div class="p2-chat-dock">
@@ -425,12 +435,13 @@
           <input id="setting-depth" type="range" min="10" max="22" step="1" value="16" />
         </label>
         <div class="modal-footer">
+          <button type="button" id="btn-settings-reset-layout" class="cc-btn">Reset Panel Sizes</button>
           <button type="submit" class="cc-btn cc-btn-green">Save Settings</button>
         </div>
       </form>
     </div>
   </div>
 
-  <script type="module" src="/static/app.js?v=3"></script>
+  <script type="module" src="/static/app.js?v=4"></script>
 </body>
 </html>
