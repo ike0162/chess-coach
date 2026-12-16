@@ -10,7 +10,7 @@
 <body class="theme-green">
   <header class="proto-topbar">
     <div class="proto-brand-row">
-      <a href="/" class="proto-brand">
+      <a href="/" id="brand-home-link" class="proto-brand">
         <span class="proto-logo">♞</span>
         <div>
           <div class="proto-title">Coach Studio</div>
@@ -414,21 +414,38 @@
       </div>
       <form id="settings-form" class="settings-form">
         <label>
-          <span>OpenRouter API Key (saved locally to <code>.env</code>)</span>
-          <input id="setting-api-key" type="password" placeholder="sk-or-v1-..." autocomplete="off" />
+          <span>Your OpenRouter API Key (stored only in your browser · <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">Get a key</a>)</span>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <input id="setting-api-key" type="password" placeholder="sk-or-v1-..." autocomplete="off" style="flex:1;" />
+            <button type="button" id="btn-clear-api-key" class="cc-btn cc-btn-xs" title="Remove your browser-saved OpenRouter key">Clear</button>
+          </div>
           <small id="setting-key-status" class="muted"></small>
         </label>
         <label>
-          <span>AI Model Preset</span>
+          <span>AI Model (BYOK — pick any preset or custom OpenRouter model)</span>
           <select id="setting-model-select">
             <option value="meta/muse-ember-1.1:free">Meta Muse Ember 1.1 (Free)</option>
             <option value="meta/muse-ember">Meta Muse Ember (Standard)</option>
+            <option value="google/gemini-2.5-flash">Gemini 2.5 Flash</option>
+            <option value="openai/gpt-4o-mini">GPT-4o mini</option>
+            <option value="anthropic/claude-3.5-sonnet">Claude 3.5 Sonnet</option>
+            <option value="deepseek/deepseek-chat-v3-0324:free">DeepSeek V3 (Free)</option>
             <option value="custom">Custom OpenRouter Model ID...</option>
           </select>
         </label>
         <label id="custom-model-wrap" class="hidden">
-          <span>Custom OpenRouter Model ID</span>
-          <input id="setting-custom-model" type="text" placeholder="provider/model-name" />
+          <span>Custom OpenRouter Model ID (<a href="https://openrouter.ai/models" target="_blank" rel="noopener">Browse models</a>)</span>
+          <input id="setting-custom-model" type="text" placeholder="provider/model-name (e.g. qwen/qwen-2.5-72b-instruct)" />
+        </label>
+        <label id="setting-wasm-workers-wrap">
+          <span>Browser Stockfish Workers</span>
+          <select id="setting-wasm-workers">
+            <option value="auto">Auto (recommended)</option>
+            <option value="2">2 workers</option>
+            <option value="4">4 workers</option>
+            <option value="6">6 workers</option>
+            <option value="8">8 workers</option>
+          </select>
         </label>
         <label>
           <span>Stockfish Depth: <strong id="setting-depth-val">16</strong></span>
@@ -442,6 +459,6 @@
     </div>
   </div>
 
-  <script type="module" src="/static/app.js?v=4"></script>
+  <script type="module" src="/static/app.js?v=8"></script>
 </body>
 </html>

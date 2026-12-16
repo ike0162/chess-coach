@@ -1,4 +1,5 @@
 import { parseFenBoard } from "/static/board.js?v=3";
+import { browserEngine, BrowserEnginePool } from "/static/browser_engine.js?v=2";
 import {
   formatMoveLabel,
   formatMoveLabelHtml,
@@ -7,12 +8,50 @@ import {
   toFigurineHtml,
 } from "/static/format.js?v=3";
 import {
+  getCachedExplanation,
+  getCachedReview,
+  getCachedSummary,
+  listCachedReviews,
+  saveCachedExplanation,
+  saveCachedReview,
+  saveCachedSummary,
+} from "/static/local_cache.js?v=1";
+import {
   isSoundEnabled,
   playIllegal,
   playMove,
   playSoundForSan,
   toggleSound,
 } from "/static/sounds.js?v=3";
+
+const USER_SETTINGS_KEY = "cc_user_settings_v1";
+const DEFAULT_USER_SETTINGS = {
+  openrouter_api_key: "",
+  openrouter_model: "meta/muse-ember-1.1:free",
+  stockfish_depth: 16,
+  wasm_workers: "auto",
+};
+
+export function getUserSettings() {
+  try {
+    const raw = localStorage.getItem(USER_SETTINGS_KEY);
+    if (!raw) return { ...DEFAULT_USER_SETTINGS };
+    const parsed = JSON.parse(raw);
+    return { ...DEFAULT_USER_SETTINGS, ...(parsed || {}) };
+  } catch (_) {
+    return { ...DEFAULT_USER_SETTINGS };
+  }
+}
+
+export function saveUserSettings(patch) {
+  const next = { ...getUserSettings(), ...(patch || {}) };
+  try {
+    localStorage.setItem(USER_SETTINGS_KEY, JSON.stringify(next));
+  } catch (_) {
+    // ignore storage quota errors
+  }
+  return next;
+}
 
 export const BOT_TIERS = [
   { elo: 400, label: "Beginner", tag: "400" },
@@ -570,9 +609,21 @@ export function renderChesscomEvalChart(svgEl, moves, activePly, onSelectPly, op
 }
 
 export async function apiJson(url, options = {}) {
+  const us = getUserSettings();
+  const extraHeaders = {};
+  if (us.openrouter_api_key) {
+    extraHeaders["X-OpenRouter-Key"] = us.openrouter_api_key;
+  }
+  if (us.openrouter_model) {
+    extraHeaders["X-OpenRouter-Model"] = us.openrouter_model;
+  }
   const resp = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...extraHeaders,
+      ...(options.headers || {}),
+    },
   });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
@@ -599,11 +650,45 @@ export class ChesscomSession {
     this.posEvalCache = new Map();
     this.chatHistory = [];
     this.health = null;
+    this.lastAnalysisTiming = null;
     this.busyMove = false;
     this.shouldAnimateBoard = false;
     this._autoPlayTimer = null;
 
     this.applyBoardTheme(this.boardTheme);
+  }
+
+  isBrowserEngineActive() {
+    return BrowserEnginePool.isSupported();
+  }
+
+  getEffectiveModel() {
+    const us = getUserSettings();
+    return (us.openrouter_model || "").trim() || this.health?.openrouter_model || "meta/muse-ember-1.1:free";
+  }
+
+  goHome() {
+    this._stopAutoPlay();
+    this.review = null;
+    this.ply = 0;
+    this.variation = null;
+    this.sandbox = null;
+    this.practice = null;
+    this.retry = null;
+    this.chatHistory = [];
+    this.explanations.clear();
+    this.summary = null;
+    this.lastAnalysisTiming = null;
+    this.shouldAnimateBoard = false;
+    try {
+      sessionStorage.removeItem("cc_last_game_hash");
+      sessionStorage.removeItem("cc_last_ply");
+    } catch (_) {
+      // ignore
+    }
+    window.history.replaceState({}, "", "/");
+    this.onUpdate("empty");
+    this.onUpdate("health");
   }
 
   _stopAutoPlay() {
@@ -680,6 +765,24 @@ export class ChesscomSession {
     });
   }
 
+  _seedPosEvalCacheFromReview(review) {
+    if (!review?.moves) return;
+    for (const m of review.moves) {
+      if (m.fen_before && Array.isArray(m.alternatives) && m.alternatives.length > 0) {
+        this.posEvalCache.set(m.fen_before, {
+          fen: m.fen_before,
+          turn: m.color,
+          eval_cp: m.eval_before_cp,
+          mate: m.mate_before,
+          win_prob_white: m.win_prob_before,
+          lines: m.alternatives,
+          is_game_over: false,
+          outcome_text: null,
+        });
+      }
+    }
+  }
+
   applyReview(review, initialPly = null) {
     this._stopAutoPlay();
     this.review = review;
@@ -691,6 +794,7 @@ export class ChesscomSession {
     this.retry = null;
     this.chatHistory = [];
     this.flipped = review.player_color === "black";
+    this._seedPosEvalCacheFromReview(review);
 
     const maxPly = review.moves?.length || 0;
     let targetPly = initialPly !== null ? Number(initialPly) : null;
@@ -706,8 +810,24 @@ export class ChesscomSession {
     this.refreshHealth();
   }
 
+  updateReviewInPlace(review) {
+    if (!review) return;
+    this.review = review;
+    this.explanations.clear();
+    this._seedPosEvalCacheFromReview(review);
+    this.onUpdate("review_refined");
+    const m = this.getCurrentMove();
+    if (m && !this.sandbox && !this.variation && !this.retry) {
+      this.loadMoveExplanation(m);
+    }
+    this.refreshCurrentPositionLines();
+  }
+
   async initFromUrlOrSession() {
     await this.refreshHealth();
+    if (this.isBrowserEngineActive()) {
+      browserEngine.idleWarmup(getUserSettings().wasm_workers);
+    }
     const params = new URLSearchParams(window.location.search);
     const sampleKey = params.get("sample");
     const gameHash = params.get("game") || sessionStorage.getItem("cc_last_game_hash");
@@ -721,7 +841,13 @@ export class ChesscomSession {
 
     if (gameHash) {
       try {
+        const localCached = await getCachedReview(gameHash);
+        if (localCached) {
+          this.applyReview(localCached, plyParam !== null ? Number(plyParam) : null);
+          return true;
+        }
         const cached = await apiJson(`/api/reviews/${encodeURIComponent(gameHash)}`);
+        await saveCachedReview(cached);
         this.applyReview(cached, plyParam !== null ? Number(plyParam) : null);
         return true;
       } catch (_) {
@@ -733,41 +859,312 @@ export class ChesscomSession {
     return false;
   }
 
-  async analyzePgn(pgn, playerUsername = null) {
-    this.onProgress({ active: true, stage: "Starting Stockfish analysis...", progress: 1, total: 10, pct: 10 });
-    try {
-      const startRes = await apiJson("/api/analyze", {
-        method: "POST",
-        body: JSON.stringify({ pgn, player_username: playerUsername || null }),
-      });
+  async _analyzePgnBrowser(
+    pgn,
+    playerUsername,
+    depth,
+    t0,
+    { bypassCache = false, applyToUi = true, progressive = true } = {}
+  ) {
+    const us = getUserSettings();
+    const workerCount = browserEngine.resolveWorkerCount(us.wasm_workers);
 
-      if (startRes.status === "completed" && startRes.review) {
-        this.onProgress({ active: false, pct: 100 });
-        this.applyReview(startRes.review);
-        return startRes.review;
+    this.onProgress({
+      active: true,
+      stage: `Preparing positions (${workerCount} browser Stockfish workers)...`,
+      progress: 0,
+      total: 1,
+      pct: 6,
+    });
+
+    const posData = await apiJson("/api/pgn/positions", {
+      method: "POST",
+      body: JSON.stringify({
+        pgn,
+        player_username: playerUsername || null,
+        depth,
+      }),
+    });
+
+    const cached = bypassCache ? null : await getCachedReview(posData.game_hash);
+    if (cached) {
+      this.lastAnalysisTiming = {
+        mode: "browser",
+        workers: workerCount,
+        seconds: 0,
+        interactiveSeconds: 0,
+        pass1Seconds: 0,
+        pass2Seconds: 0,
+        bookSkips: 0,
+        forcedSkips: 0,
+        depth: posData.depth,
+        moves: cached.moves?.length || 0,
+        cached: true,
+        refining: false,
+      };
+      this.onProgress({ active: false, pct: 100 });
+      if (applyToUi) this.applyReview(cached);
+      return cached;
+    }
+
+    const fens = posData.fens || [];
+    const gameOverSet = new Set(posData.game_over_indices || []);
+    const bookEvals = posData.book_evals || {};
+    const singleMoveSet = new Set(posData.single_move_indices || []);
+    const singleMoveUci = posData.single_move_uci || {};
+
+    const pass1Evals = fens.map(() => ({ cp: 0, mate: null, pv: [] }));
+    let bookSkips = 0;
+    for (const [k, v] of Object.entries(bookEvals)) {
+      const idx = Number(k);
+      if (Number.isInteger(idx) && idx >= 0 && idx < pass1Evals.length) {
+        pass1Evals[idx] = v;
+        bookSkips += 1;
       }
+    }
 
-      const jobId = startRes.job_id;
-      while (true) {
-        await new Promise((r) => setTimeout(r, 320));
-        const job = await apiJson(`/api/jobs/${jobId}`);
-        const pct = job.total > 0 ? Math.round((job.progress / job.total) * 100) : 15;
+    const pass1Depth = Math.max(10, posData.depth - 2);
+    const earlyOpeningDepth = Math.max(10, posData.depth - 3);
+    const pass1Tasks = [];
+    for (let i = 0; i < fens.length; i++) {
+      if (gameOverSet.has(i) || bookEvals[String(i)] || singleMoveSet.has(i)) {
+        continue;
+      }
+      const isEarlyOpening = i < 10;
+      pass1Tasks.push({
+        idx: i,
+        fen: fens[i],
+        depth: isEarlyOpening ? earlyOpeningDepth : pass1Depth,
+        multipv: 1,
+        movetimeMs: isEarlyOpening ? 220 : 320,
+      });
+    }
+
+    const p1Start = performance.now();
+    const pass1Results = await browserEngine.evaluateBatch(pass1Tasks, {
+      workers: us.wasm_workers,
+      strategy: "reverse-chunks",
+      onProgress: (done, total) => {
+        const pct = total > 0 ? 10 + Math.round((done / total) * 65) : 75;
         this.onProgress({
           active: true,
-          stage: job.stage || "Analyzing...",
-          progress: job.progress,
-          total: job.total,
-          pct: Math.max(8, Math.min(98, pct)),
+          stage: `Fast scan (${workerCount} workers${bookSkips ? ` • ${bookSkips} book skipped` : ""})`,
+          progress: done,
+          total,
+          pct,
         });
-        if (job.status === "completed" && job.review) {
-          this.onProgress({ active: false, pct: 100 });
-          this.applyReview(job.review);
-          return job.review;
-        }
-        if (job.status === "failed") {
-          throw new Error(job.error || "Analysis failed.");
-        }
+      },
+    });
+    const pass1Seconds = Number(((performance.now() - p1Start) / 1000).toFixed(2));
+
+    pass1Tasks.forEach((task, taskIdx) => {
+      const lines = pass1Results[taskIdx];
+      if (lines && lines.length > 0) {
+        pass1Evals[task.idx] = lines[0];
       }
+    });
+
+    // Propagate forced single-legal-move positions backwards in 0ms
+    const forcedSkips = singleMoveSet.size;
+    for (let i = fens.length - 2; i >= 0; i--) {
+      if (singleMoveSet.has(i)) {
+        const nxt = pass1Evals[i + 1] || { cp: 0, mate: null, pv: [] };
+        const forcedUci = singleMoveUci[String(i)];
+        const pv = forcedUci ? [forcedUci, ...(nxt.pv || []).slice(0, 7)] : [...(nxt.pv || [])];
+        pass1Evals[i] = { cp: nxt.cp, mate: nxt.mate, pv };
+      }
+    }
+
+    const useProgressive = Boolean(applyToUi && progressive);
+    const build1Res = await apiJson("/api/review/build", {
+      method: "POST",
+      body: JSON.stringify({
+        pgn,
+        player_username: playerUsername || null,
+        depth: posData.depth,
+        bypass_cache: true,
+        include_pass2_plan: true,
+        max_pass2: 8,
+        max_sharp: 4,
+        fast_mode: true,
+        pass1_evals: pass1Evals,
+      }),
+    });
+
+    const pass1Review = build1Res.review;
+    const plan = build1Res.pass2_plan || {};
+    const interactiveSeconds = Number(((performance.now() - t0) / 1000).toFixed(2));
+
+    if (useProgressive) {
+      this.lastAnalysisTiming = {
+        mode: "browser",
+        workers: workerCount,
+        seconds: interactiveSeconds,
+        interactiveSeconds,
+        pass1Seconds,
+        pass2Seconds: 0,
+        bookSkips,
+        forcedSkips,
+        depth: posData.depth,
+        moves: pass1Review.moves?.length || 0,
+        cached: false,
+        refining: true,
+      };
+      this.onProgress({ active: false, pct: 100 });
+      this.applyReview(pass1Review);
+    }
+
+    const skipP2aSet = new Set(plan.skip_p2a_indices || []);
+    const pass2Tasks = [];
+    for (const idx of plan.pass2_indices || []) {
+      const p2bTask = {
+        kind: "p2b",
+        idx,
+        fen: fens[idx],
+        depth: plan.deep_depth,
+        multipv: 3,
+        movetimeMs: 550,
+      };
+      const needsP2a = !skipP2aSet.has(idx) && !gameOverSet.has(idx + 1) && Boolean(fens[idx + 1]);
+      if (needsP2a) {
+        const p2aTask = {
+          kind: "p2a",
+          idx,
+          fen: fens[idx + 1],
+          depth: plan.deep_depth,
+          multipv: 1,
+          movetimeMs: 400,
+        };
+        // Pair before + after on the same worker so p2a reuses p2b's MultiPV=3 transposition table
+        pass2Tasks.push({ kind: "pair", idx, subtasks: [p2bTask, p2aTask] });
+      } else {
+        pass2Tasks.push(p2bTask);
+      }
+    }
+    for (const idx of plan.sharp_best_indices || []) {
+      pass2Tasks.push({
+        kind: "sh",
+        idx,
+        fen: fens[idx],
+        depth: Math.min(16, posData.depth),
+        multipv: 2,
+        movetimeMs: 250,
+      });
+    }
+
+    let finalReview = pass1Review;
+    let pass2Seconds = 0;
+
+    if (pass2Tasks.length > 0) {
+      const p2Start = performance.now();
+      const pass2Results = await browserEngine.evaluateBatch(pass2Tasks, {
+        workers: us.wasm_workers,
+        strategy: "fifo",
+        onProgress: useProgressive
+          ? null
+          : (done, total) => {
+              const pct = total > 0 ? 76 + Math.round((done / total) * 20) : 96;
+              this.onProgress({
+                active: true,
+                stage: `Refining critical moments (${workerCount} workers)`,
+                progress: done,
+                total,
+                pct,
+              });
+            },
+      });
+      pass2Seconds = Number(((performance.now() - p2Start) / 1000).toFixed(2));
+
+      const pass2Before = {};
+      const pass2After = {};
+      const sharpBefore = {};
+      pass2Tasks.forEach((task, taskIdx) => {
+        const key = String(task.idx);
+        if (task.kind === "pair") {
+          const [resB, resA] = pass2Results[taskIdx] || [];
+          pass2Before[key] = resB || [];
+          pass2After[key] = resA?.[0] || { cp: 0, mate: null, pv: [] };
+        } else if (task.kind === "p2b") {
+          pass2Before[key] = pass2Results[taskIdx] || [];
+        } else if (task.kind === "sh") {
+          sharpBefore[key] = pass2Results[taskIdx] || [];
+        }
+      });
+
+      finalReview = await apiJson("/api/review/build", {
+        method: "POST",
+        body: JSON.stringify({
+          pgn,
+          player_username: playerUsername || null,
+          depth: posData.depth,
+          bypass_cache: bypassCache,
+          include_pass2_plan: false,
+          max_pass2: 8,
+          max_sharp: 4,
+          fast_mode: true,
+          pass1_evals: pass1Evals,
+          pass2_before: pass2Before,
+          pass2_after: pass2After,
+          sharp_before: sharpBefore,
+        }),
+      });
+    } else if (!bypassCache) {
+      // Persist directly if there were no Pass-2 tasks
+      apiJson("/api/review/build", {
+        method: "POST",
+        body: JSON.stringify({
+          pgn,
+          player_username: playerUsername || null,
+          depth: posData.depth,
+          bypass_cache: false,
+          include_pass2_plan: false,
+          max_pass2: 8,
+          max_sharp: 4,
+          fast_mode: true,
+          pass1_evals: pass1Evals,
+        }),
+      }).catch(() => {});
+    }
+
+    if (!bypassCache) {
+      await saveCachedReview(finalReview);
+    }
+    const seconds = Number(((performance.now() - t0) / 1000).toFixed(2));
+    this.lastAnalysisTiming = {
+      mode: "browser",
+      workers: workerCount,
+      seconds,
+      interactiveSeconds,
+      pass1Seconds,
+      pass2Seconds,
+      bookSkips,
+      forcedSkips,
+      depth: posData.depth,
+      moves: finalReview.moves?.length || 0,
+      cached: false,
+      refining: false,
+    };
+    if (!useProgressive) {
+      this.onProgress({ active: false, pct: 100 });
+      if (applyToUi) {
+        this.applyReview(finalReview);
+      }
+    } else {
+      this.updateReviewInPlace(finalReview);
+    }
+    return finalReview;
+  }
+
+  async analyzePgn(pgn, playerUsername = null) {
+    const t0 = performance.now();
+    const us = getUserSettings();
+    const depth = Math.max(10, Math.min(22, Number(us.stockfish_depth) || 16));
+
+    try {
+      if (!BrowserEnginePool.isSupported()) {
+        throw new Error("Browser WebAssembly/Workers are not supported in this browser.");
+      }
+      return await this._analyzePgnBrowser(pgn, playerUsername, depth, t0);
     } catch (err) {
       this.onProgress({ active: false, error: err.message });
       throw err;
@@ -1046,6 +1443,93 @@ export class ChesscomSession {
     this.exitSandbox();
   }
 
+  async _evalAndFormatPositionBrowser(fen, { depth = 14, multipv = 3, movetimeMs = 500, cancelPrevious = true } = {}) {
+    const lines = await browserEngine.evaluateSingle(fen, {
+      depth,
+      multipv,
+      movetimeMs,
+      cancelPrevious,
+    });
+    return await apiJson("/api/position-eval", {
+      method: "POST",
+      body: JSON.stringify({
+        fen,
+        depth,
+        multipv,
+        precomputed_lines: lines,
+      }),
+    });
+  }
+
+  async _evalWhatIfBrowser(fen, candidateMove, actualMoveUci = null) {
+    const applied = await apiJson("/api/sandbox/move", {
+      method: "POST",
+      body: JSON.stringify({ fen, move: candidateMove, skip_eval: true }),
+    });
+    if (!applied.legal) {
+      return { legal: false, error: applied.error };
+    }
+    const us = getUserSettings();
+    const depth = Math.min(18, Math.max(10, Number(us.stockfish_depth) || 16));
+    const tasks = [{ fen, depth, multipv: 2, movetimeMs: 900 }];
+    if (!applied.is_game_over) {
+      tasks.push({ fen: applied.fen_after, depth, multipv: 1, movetimeMs: 900 });
+    }
+    const batch = await browserEngine.evaluateBatch(tasks, { workers: 2 });
+    const beforeLines = batch[0] || [];
+    const afterLine = batch[1]?.[0] || { cp: 0, mate: null, pv: [] };
+    return await apiJson("/api/what-if", {
+      method: "POST",
+      body: JSON.stringify({
+        fen,
+        candidate_move: candidateMove,
+        actual_move_uci: actualMoveUci,
+        precomputed_before: beforeLines,
+        precomputed_after: afterLine,
+      }),
+    });
+  }
+
+  async _playBotMoveBrowser(fen, elo = 1000) {
+    const checkEv = await apiJson("/api/position-eval", {
+      method: "POST",
+      body: JSON.stringify({ fen, depth: 14, multipv: 1, precomputed_lines: [] }),
+    });
+    if (checkEv.is_game_over) {
+      return {
+        game_over: true,
+        outcome_text: checkEv.outcome_text,
+        eval_after: checkEv,
+      };
+    }
+
+    const botUci = await browserEngine.pickBotMove(fen, { elo });
+    if (!botUci) {
+      return { game_over: true, outcome_text: "Game over", eval_after: null };
+    }
+    const applied = await apiJson("/api/sandbox/move", {
+      method: "POST",
+      body: JSON.stringify({ fen, move: botUci, skip_eval: true }),
+    });
+    if (!applied.legal) {
+      return { game_over: true, outcome_text: "Game over", eval_after: null };
+    }
+    const evalAfter = await this._evalAndFormatPositionBrowser(applied.fen_after, {
+      depth: 14,
+      multipv: 3,
+      movetimeMs: 450,
+      cancelPrevious: false,
+    });
+    return {
+      game_over: false,
+      bot_move_san: applied.move_san,
+      bot_move_uci: applied.move_uci,
+      fen_after: applied.fen_after,
+      elo_used: elo,
+      eval_after: evalAfter,
+    };
+  }
+
   async handleBoardMove(uciMove, { botReply = false, botElo = 1000 } = {}) {
     if (this.busyMove) return;
     this.busyMove = true;
@@ -1057,14 +1541,11 @@ export class ChesscomSession {
           this.retry.solved = false;
           this.retry.revealed = false;
         }
-        const res = await apiJson("/api/what-if", {
-          method: "POST",
-          body: JSON.stringify({
-            fen: this.retry.move.fen_before,
-            candidate_move: uciMove,
-            actual_move_uci: this.retry.move.uci,
-          }),
-        });
+        const res = await this._evalWhatIfBrowser(
+          this.retry.move.fen_before,
+          uciMove,
+          this.retry.move.uci
+        );
         if (!res.legal) {
           playIllegal();
           this.onUpdate("retry_illegal");
@@ -1089,8 +1570,7 @@ export class ChesscomSession {
         body: JSON.stringify({
           fen: currentFen,
           move: uciMove,
-          bot_reply: false,
-          bot_elo: effectiveBotElo,
+          skip_eval: true,
         }),
       });
       if (!res.legal) {
@@ -1098,6 +1578,12 @@ export class ChesscomSession {
         this.onUpdate("sandbox_illegal");
         return;
       }
+      res.eval_after = await this._evalAndFormatPositionBrowser(res.fen_after, {
+        depth: 14,
+        multipv: 3,
+        movetimeMs: 450,
+        cancelPrevious: false,
+      });
       this._stopAutoPlay();
       this.variation = null;
       if (!this.sandbox) {
@@ -1120,10 +1606,7 @@ export class ChesscomSession {
 
       if (effectiveBotReply && !res.eval_after?.is_game_over) {
         await new Promise((r) => setTimeout(r, 320));
-        const botRes = await apiJson("/api/sandbox/bot-move", {
-          method: "POST",
-          body: JSON.stringify({ fen: res.fen_after, elo: effectiveBotElo }),
-        });
+        const botRes = await this._playBotMoveBrowser(res.fen_after, effectiveBotElo);
         if (!botRes.game_over && this.sandbox) {
           this.sandbox.nodes.push({
             fen: botRes.fen_after,
@@ -1152,10 +1635,7 @@ export class ChesscomSession {
     this.busyMove = true;
     try {
       const currentFen = this.getCurrentFen();
-      const res = await apiJson("/api/sandbox/bot-move", {
-        method: "POST",
-        body: JSON.stringify({ fen: currentFen, elo: botElo }),
-      });
+      const res = await this._playBotMoveBrowser(currentFen, botElo);
       if (res.game_over) {
         this.onUpdate("practice_gameover", res.outcome_text);
         return res;
@@ -1234,11 +1714,7 @@ export class ChesscomSession {
     if (this.sandbox.nodes[targetIdx].byBot && targetIdx >= 2) targetIdx -= 1;
     const prevNode = this.sandbox.nodes[targetIdx - 1];
     const moveNode = this.sandbox.nodes[targetIdx];
-    const res = await apiJson("/api/what-if", {
-      method: "POST",
-      body: JSON.stringify({ fen: prevNode.fen, candidate_move: moveNode.moveUci }),
-    });
-    return res;
+    return await this._evalWhatIfBrowser(prevNode.fen, moveNode.moveUci);
   }
 
   async loadMoveExplanation(move) {
@@ -1247,6 +1723,15 @@ export class ChesscomSession {
       this.onUpdate("explanation");
       return this.explanations.get(move.ply);
     }
+    const modelKey = this.getEffectiveModel();
+    const cachedIdb = await getCachedExplanation(this.review.game_hash, move.ply, modelKey);
+    if (cachedIdb) {
+      this.explanations.set(move.ply, cachedIdb);
+      if (this.ply === move.ply) {
+        this.onUpdate("explanation");
+      }
+      return cachedIdb;
+    }
     const det = move.facts?.deterministic_explanation;
     if (det) {
       this.onUpdate("explanation_loading");
@@ -1254,9 +1739,17 @@ export class ChesscomSession {
     try {
       const res = await apiJson("/api/explain", {
         method: "POST",
-        body: JSON.stringify({ game_hash: this.review.game_hash, ply: move.ply }),
+        body: JSON.stringify({
+          game_hash: this.review.game_hash,
+          ply: move.ply,
+          move,
+          headers: this.review.headers || {},
+        }),
       });
       this.explanations.set(move.ply, res);
+      if (res.explanation?.mode === "llm") {
+        await saveCachedExplanation(this.review.game_hash, move.ply, modelKey, res);
+      }
       if (this.ply === move.ply) {
         this.onUpdate("explanation");
       }
@@ -1273,12 +1766,25 @@ export class ChesscomSession {
       this.onUpdate("summary");
       return this.summary;
     }
+    const modelKey = this.getEffectiveModel();
+    const cachedIdb = await getCachedSummary(this.review.game_hash, modelKey);
+    if (cachedIdb) {
+      this.summary = cachedIdb;
+      this.onUpdate("summary");
+      return cachedIdb;
+    }
     try {
       const s = await apiJson("/api/summary", {
         method: "POST",
-        body: JSON.stringify({ game_hash: this.review.game_hash }),
+        body: JSON.stringify({
+          game_hash: this.review.game_hash,
+          review: this.review,
+        }),
       });
       this.summary = s;
+      if (s.mode === "llm") {
+        await saveCachedSummary(this.review.game_hash, modelKey, s);
+      }
       this.onUpdate("summary");
       return s;
     } catch (err) {
@@ -1303,9 +1809,10 @@ export class ChesscomSession {
     }
     this.onUpdate("lines_loading");
     try {
-      const ev = await apiJson("/api/position-eval", {
-        method: "POST",
-        body: JSON.stringify({ fen, depth: 14, multipv: 3 }),
+      const ev = await this._evalAndFormatPositionBrowser(fen, {
+        depth: 14,
+        multipv: 3,
+        movetimeMs: 500,
       });
       this.posEvalCache.set(fen, ev);
       if (this.getCurrentFen() === fen) {
@@ -1313,6 +1820,9 @@ export class ChesscomSession {
       }
       return ev;
     } catch (err) {
+      if (err?.name === "AbortError") {
+        return null;
+      }
       this.onUpdate("lines_error", err.message);
       return null;
     }
@@ -1320,15 +1830,40 @@ export class ChesscomSession {
 
   async askCoach(question) {
     const move = this.sandbox || this.retry ? null : this.getCurrentMove();
+    const fen = this.getCurrentFen();
+    let whatIfPrecomputed = null;
+
+    const det = await apiJson("/api/detect-move", {
+      method: "POST",
+      body: JSON.stringify({ fen, question }),
+    });
+    if (det.detected) {
+      const us = getUserSettings();
+      const depth = Math.min(18, Math.max(10, Number(us.stockfish_depth) || 16));
+      const batch = await browserEngine.evaluateBatch(
+        [
+          { fen, depth, multipv: 2, movetimeMs: 850 },
+          { fen: det.fen_after, depth, multipv: 1, movetimeMs: 850 },
+        ],
+        { workers: 2 }
+      );
+      whatIfPrecomputed = {
+        candidate_move: det.move_san,
+        before: batch[0] || [],
+        after: batch[1]?.[0] || { cp: 0, mate: null, pv: [] },
+      };
+    }
+
     const res = await apiJson("/api/ask", {
       method: "POST",
       body: JSON.stringify({
         game_hash: this.sandbox || this.retry ? null : this.review?.game_hash || null,
         ply: this.sandbox || this.retry ? null : this.ply || null,
-        fen: this.getCurrentFen(),
+        fen,
         question,
         move_context: move || {},
         history: this.chatHistory,
+        what_if_precomputed: whatIfPrecomputed,
       }),
     });
     this.chatHistory.push({ role: "user", content: question });
@@ -1441,6 +1976,13 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
 
   document.querySelectorAll(".modal-close, .modal-backdrop").forEach((el) => {
     el.addEventListener("click", closeModals);
+  });
+
+  const brandHomeLink = document.getElementById("brand-home-link") || document.querySelector(".proto-brand");
+  brandHomeLink?.addEventListener("click", (e) => {
+    e.preventDefault();
+    closeModals();
+    session.goHome();
   });
 
   const themeSelect = document.getElementById("board-theme-select");
@@ -1565,13 +2107,23 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
     if (!recentList) return;
     recentList.innerHTML = `<p class="muted">Loading cached games...</p>`;
     try {
-      const data = await apiJson("/api/reviews?limit=20");
+      const [localRows, serverData] = await Promise.all([
+        listCachedReviews(20).catch(() => []),
+        apiJson("/api/reviews?limit=20").catch(() => ({ reviews: [] })),
+      ]);
+      const seen = new Set();
+      const merged = [];
+      for (const r of [...localRows, ...(serverData.reviews || [])]) {
+        if (!r?.game_hash || seen.has(r.game_hash)) continue;
+        seen.add(r.game_hash);
+        merged.push(r);
+      }
       recentList.innerHTML = "";
-      if (!data.reviews?.length) {
+      if (!merged.length) {
         recentList.innerHTML = `<p class="muted">No analyzed games cached yet. Load a sample game or fetch from Chess.com!</p>`;
         return;
       }
-      data.reviews.forEach((r) => {
+      merged.slice(0, 20).forEach((r) => {
         const item = document.createElement("div");
         item.className = "game-item";
         item.innerHTML = `
@@ -1584,7 +2136,13 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
         item.addEventListener("click", async () => {
           closeModals();
           try {
+            const localFull = await getCachedReview(r.game_hash);
+            if (localFull) {
+              session.applyReview(localFull);
+              return;
+            }
             const full = await apiJson(`/api/reviews/${encodeURIComponent(r.game_hash)}`);
+            await saveCachedReview(full);
             session.applyReview(full);
           } catch (err) {
             alert(err.message);
@@ -1602,34 +2160,57 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
   const settingsModal = document.getElementById("settings-modal");
   const settingsForm = document.getElementById("settings-form");
   const settingApiKey = document.getElementById("setting-api-key");
+  const btnClearApiKey = document.getElementById("btn-clear-api-key");
   const settingKeyStatus = document.getElementById("setting-key-status");
   const settingModelSelect = document.getElementById("setting-model-select");
   const customModelWrap = document.getElementById("custom-model-wrap");
   const settingCustomModel = document.getElementById("setting-custom-model");
+  const settingWasmWorkers = document.getElementById("setting-wasm-workers");
   const settingDepth = document.getElementById("setting-depth");
   const settingDepthVal = document.getElementById("setting-depth-val");
 
   async function openSettingsModal() {
-    const s = await apiJson("/api/settings");
-    if (settingApiKey) settingApiKey.value = "";
-    if (settingKeyStatus) {
-      settingKeyStatus.textContent = s.openrouter_configured
-        ? "OpenRouter API key is saved in .env."
-        : "No OpenRouter API key saved (using engine-verified mode).";
+    let s = { openrouter_configured: false, openrouter_model: "meta/muse-ember-1.1:free", stockfish_depth: 16, preset_models: [] };
+    try {
+      s = await apiJson("/api/settings");
+    } catch (_) {
+      // ignore if offline
     }
-    const presets = ["meta/muse-ember-1.1:free", "meta/muse-ember"];
+    const us = getUserSettings();
+
+    if (settingApiKey) {
+      settingApiKey.value = us.openrouter_api_key || "";
+    }
+    if (settingKeyStatus) {
+      if (us.openrouter_api_key) {
+        settingKeyStatus.textContent = "Using your browser-saved OpenRouter key (private to this browser).";
+      } else if (s.openrouter_configured) {
+        settingKeyStatus.textContent = "No browser key set — using server default OpenRouter key.";
+      } else {
+        settingKeyStatus.textContent = "No OpenRouter API key set (using engine-verified coaching mode).";
+      }
+    }
+
+    const activeModel = (us.openrouter_model || "").trim() || s.openrouter_model || "meta/muse-ember-1.1:free";
     if (settingModelSelect) {
-      if (presets.includes(s.openrouter_model)) {
-        settingModelSelect.value = s.openrouter_model;
+      const optionValues = Array.from(settingModelSelect.options).map((o) => o.value).filter((v) => v !== "custom");
+      if (optionValues.includes(activeModel)) {
+        settingModelSelect.value = activeModel;
         customModelWrap?.classList.add("hidden");
       } else {
         settingModelSelect.value = "custom";
         customModelWrap?.classList.remove("hidden");
-        if (settingCustomModel) settingCustomModel.value = s.openrouter_model;
+        if (settingCustomModel) settingCustomModel.value = activeModel;
       }
     }
-    if (settingDepth) settingDepth.value = String(s.stockfish_depth || 16);
-    if (settingDepthVal) settingDepthVal.textContent = String(s.stockfish_depth || 16);
+
+    if (settingWasmWorkers) {
+      settingWasmWorkers.value = String(us.wasm_workers || "auto");
+    }
+
+    const depthVal = Number(us.stockfish_depth || s.stockfish_depth || 16);
+    if (settingDepth) settingDepth.value = String(depthVal);
+    if (settingDepthVal) settingDepthVal.textContent = String(depthVal);
     openModal(settingsModal);
   }
 
@@ -1640,6 +2221,13 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
   settingDepth?.addEventListener("input", () => {
     if (settingDepthVal) settingDepthVal.textContent = settingDepth.value;
   });
+  btnClearApiKey?.addEventListener("click", () => {
+    if (settingApiKey) settingApiKey.value = "";
+    saveUserSettings({ openrouter_api_key: "" });
+    if (settingKeyStatus) {
+      settingKeyStatus.textContent = "Browser key cleared. Save settings to apply.";
+    }
+  });
 
   settingsForm?.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1647,22 +2235,24 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
       settingModelSelect?.value === "custom"
         ? (settingCustomModel?.value || "").trim()
         : settingModelSelect?.value;
-    const payload = {
+
+    saveUserSettings({
+      openrouter_api_key: (settingApiKey?.value || "").trim(),
       openrouter_model: model || "meta/muse-ember-1.1:free",
       stockfish_depth: Number(settingDepth?.value || 16),
-    };
-    if (settingApiKey?.value.trim()) {
-      payload.openrouter_api_key = settingApiKey.value.trim();
-    }
-    await apiJson("/api/settings", { method: "POST", body: JSON.stringify(payload) });
+      wasm_workers: settingWasmWorkers?.value || "auto",
+    });
+
     session.explanations.clear();
     session.summary = null;
+    session.posEvalCache.clear();
     closeModals();
-    await session.refreshHealth();
+    session.onUpdate("health");
     if (session.review) {
       const m = session.getCurrentMove();
       if (m) session.loadMoveExplanation(m);
       session.loadGameSummary();
+      session.refreshCurrentPositionLines();
     }
   });
 

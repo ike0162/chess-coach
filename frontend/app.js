@@ -1,4 +1,5 @@
 import { ChessBoardView } from "/static/board.js?v=3";
+import { browserEngine } from "/static/browser_engine.js?v=2";
 import { initLayoutResizer } from "/static/layout_resizer.js?v=4";
 import {
   BOT_TIERS,
@@ -16,12 +17,13 @@ import {
   getKeyMoments,
   getPhaseStats,
   getRatingEstimates,
+  getUserSettings,
   renderChesscomEvalChart,
   renderClsBadgeHtml,
   renderRichCoachHtml,
   toFigurine,
   toFigurineHtml,
-} from "/static/chesscom_core.js?v=3";
+} from "/static/chesscom_core.js?v=8";
 
 const els = {
   statusLine: document.getElementById("status-line"),
@@ -140,6 +142,26 @@ let activeFilterCls = "ALL";
 let selectedPracticeTier = BOT_TIERS[3]; // Club (1000)
 let selectedPracticeSide = "white";
 
+function renderStatusLine() {
+  const h = session.health;
+  const us = getUserSettings();
+  const engineLabel = `Browser Stockfish (${browserEngine.resolveWorkerCount(us.wasm_workers)}w)`;
+  const timing = session.lastAnalysisTiming;
+  const timingText = timing
+    ? timing.cached
+      ? " • cached"
+      : timing.refining
+        ? ` • ${timing.interactiveSeconds}s (refining...)`
+        : ` • ${timing.seconds}s`
+    : "";
+  const aiLabel = us.openrouter_api_key
+    ? `BYOK: ${us.openrouter_model || "custom"}`
+    : h?.openrouter_configured
+      ? us.openrouter_model || h.openrouter_model
+      : "Engine-verified AI";
+  els.statusLine.textContent = `${engineLabel}${timingText} • ${aiLabel}`;
+}
+
 const session = new ChesscomSession({
   onProgress: ({ active, stage, progress, total, pct, error }) => {
     if (error) {
@@ -158,11 +180,8 @@ const session = new ChesscomSession({
     }
   },
   onUpdate: (kind, payload) => {
-    if (kind === "health" && session.health) {
-      const h = session.health;
-      els.statusLine.textContent = `${h.stockfish_found ? "Stockfish ready" : "Stockfish missing"} • ${
-        h.openrouter_configured ? h.openrouter_model : "Engine-verified AI"
-      }`;
+    if (kind === "health") {
+      renderStatusLine();
       return;
     }
     if (kind === "empty") {
@@ -171,6 +190,7 @@ const session = new ChesscomSession({
       return;
     }
     if (kind === "review") {
+      renderStatusLine();
       els.emptyState.classList.add("hidden");
       els.studio.classList.remove("hidden");
       els.practiceSetup.classList.add("hidden");
@@ -183,6 +203,17 @@ const session = new ChesscomSession({
         layoutResizer.applyLayout();
         renderChart();
       });
+      return;
+    }
+    if (kind === "review_refined") {
+      renderStatusLine();
+      renderLeftScoreboard();
+      renderFilterPills();
+      renderMomentsFeed();
+      renderMovesList();
+      renderChart();
+      renderBoardAndBars();
+      renderCoPilotHeader();
       return;
     }
     if (

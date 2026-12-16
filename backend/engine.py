@@ -1,20 +1,17 @@
 from __future__ import annotations
 
-import atexit
 import hashlib
 import math
-import random
-import threading
-from typing import Any, Callable
+from typing import Any
 
 import chess
-import chess.engine
 import chess.pgn
 
 from backend.chess_facts import PIECE_VALUES, extract_move_facts, see
 from backend.config import settings
 from backend.importers import parse_pgn
 from backend.models import EngineLine, GameReview, MoveAnalysis
+from backend.opening_book import lookup_opening_book
 
 
 def win_prob_white(cp: int | None, mate: int | None, board: chess.Board | None = None) -> float:
@@ -201,497 +198,219 @@ def _pv_to_san(board: chess.Board, pv: list[chess.Move], max_plies: int = 8) -> 
     return sans, ucis
 
 
-class StockfishAnalyzer:
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._engine: chess.engine.SimpleEngine | None = None
-        self._engine_path: str | None = None
-        self._pos_cache: dict[tuple[str, int, int], dict[str, Any]] = {}
-        atexit.register(self.close)
+def _terminal_eval(board: chess.Board) -> dict[str, Any]:
+    """Return exact engine-free evaluation for checkmate or draw positions."""
+    if board.is_checkmate():
+        mate_val = -0 if board.turn == chess.WHITE else 0
+        wp = 100.0 if board.turn == chess.BLACK else 0.0
+        cp = 10000 if wp == 100.0 else -10000
+        return {"cp": cp, "mate": mate_val, "pv": []}
+    return {"cp": 0, "mate": None, "pv": []}
 
-    def _get_engine(self) -> chess.engine.SimpleEngine:
-        path = settings.stockfish_path or settings.reload_stockfish_path()
-        if not path:
-            raise RuntimeError(
-                "Stockfish binary not found. Install it with 'brew install stockfish' or set STOCKFISH_PATH."
-            )
-        if self._engine is None or self._engine_path != path:
-            self.close()
-            engine = chess.engine.SimpleEngine.popen_uci(path)
-            engine.configure(
-                {
-                    "Threads": settings.stockfish_threads,
-                    "Hash": settings.stockfish_hash_mb,
-                }
-            )
-            self._engine = engine
-            self._engine_path = path
-        return self._engine
 
-    def close(self) -> None:
-        if self._engine is not None:
-            try:
-                self._engine.quit()
-            except Exception:
-                pass
-            self._engine = None
-            self._engine_path = None
-
-    def _analyse_position(
-        self,
-        engine: chess.engine.SimpleEngine,
-        board: chess.Board,
-        depth: int,
-        multipv: int = 1,
-        time_limit: float = 1.0,
-    ) -> list[dict[str, Any]]:
-        if board.is_game_over():
-            if board.is_checkmate():
-                mate_val = -0 if board.turn == chess.WHITE else 0
-                # Positive mate for White if Black is checkmated, negative if White is checkmated
-                wp = 100.0 if board.turn == chess.BLACK else 0.0
-                cp = 10000 if wp == 100.0 else -10000
-                return [{"cp": cp, "mate": mate_val, "pv": []}]
-            return [{"cp": 0, "mate": None, "pv": []}]
-
-        raw = engine.analyse(
-            board,
-            chess.engine.Limit(depth=depth, time=time_limit),
-            multipv=multipv,
-        )
-        items = raw if isinstance(raw, list) else [raw]
-        parsed: list[dict[str, Any]] = []
-        for info in items:
-            cp, mate = _extract_score(info)
-            parsed.append(
-                {
-                    "cp": cp,
-                    "mate": mate,
-                    "pv": list(info.get("pv") or []),
-                }
-            )
-        return parsed
-
-    def analyze_game(
-        self,
-        pgn_text: str,
-        player_username: str | None = None,
-        player_color: str | None = None,
-        depth: int | None = None,
-        progress_cb: Callable[[int, int, str], None] | None = None,
-    ) -> GameReview:
-        headers, game = parse_pgn(pgn_text)
-        target_depth = max(8, min(24, depth or settings.stockfish_depth))
-
-        resolved_color = player_color
-        if resolved_color is None and player_username:
-            u = player_username.strip().lower()
-            if headers.get("White", "").strip().lower() == u:
-                resolved_color = "white"
-            elif headers.get("Black", "").strip().lower() == u:
-                resolved_color = "black"
-
-        mainline = list(game.mainline_moves())
-        total_plies = len(mainline)
-        game_hash = hashlib.sha256(f"{pgn_text.strip()}|d={target_depth}".encode()).hexdigest()[:24]
-
-        board = game.board()
-        positions_before: list[chess.Board] = []
-        for move in mainline:
-            positions_before.append(board.copy(stack=False))
-            board.push(move)
-        final_board = board.copy(stack=False)
-
-        with self._lock:
-            engine = self._get_engine()
-
-            # Pass 1: Evaluate all N+1 board states once each (reusing post-move eval as next pre-move eval)
-            evals: list[dict[str, Any]] = []
-            all_boards = positions_before + [final_board]
-            for idx, b in enumerate(all_boards):
-                if progress_cb:
-                    progress_cb(idx, total_plies + 1, "Evaluating positions with Stockfish")
-                res = self._analyse_position(
-                    engine, b, depth=target_depth, multipv=1, time_limit=0.9
-                )[0]
-                evals.append(res)
-
-            # Build initial move list & identify moves needing deeper MultiPV pass
-            prelim: list[dict[str, Any]] = []
-            prev_opp_win_loss = 0.0
-            for idx, move in enumerate(mainline):
-                b_before = positions_before[idx]
-                b_after = all_boards[idx + 1]
-                pre = evals[idx]
-                post = evals[idx + 1]
-
-                wp_before_w = win_prob_white(pre["cp"], pre["mate"], b_before)
-                wp_after_w = win_prob_white(post["cp"], post["mate"], b_after)
-                mover_is_white = b_before.turn == chess.WHITE
-                mover_wp_before = wp_before_w if mover_is_white else 100.0 - wp_before_w
-                mover_wp_after = wp_after_w if mover_is_white else 100.0 - wp_after_w
-
-                best_pv = pre["pv"]
-                best_move = best_pv[0] if best_pv else move
-                if move == best_move:
-                    win_loss = 0.0
-                else:
-                    win_loss = max(0.0, mover_wp_before - mover_wp_after)
-
-                had_mate_before = pre["mate"] is not None and (
-                    (mover_is_white and pre["mate"] > 0) or (not mover_is_white and pre["mate"] < 0)
-                )
-                has_mate_after = post["mate"] is not None and (
-                    (mover_is_white and post["mate"] > 0) or (not mover_is_white and post["mate"] < 0)
-                )
-                is_sac = _is_piece_sacrifice(b_before, b_after, move)
-
-                cls = classify_move(
-                    played_uci=move.uci(),
-                    best_uci=best_move.uci(),
-                    win_loss=win_loss,
-                    mover_wp_before=mover_wp_before,
-                    mover_wp_after=mover_wp_after,
-                    had_mate_before=had_mate_before,
-                    has_mate_after=has_mate_after,
-                    ply=idx + 1,
-                    eval_before_cp=pre["cp"],
-                    is_sacrifice=is_sac,
-                    prev_opp_win_loss=prev_opp_win_loss,
-                )
-                prelim.append(
-                    {
-                        "idx": idx,
-                        "move": move,
-                        "b_before": b_before,
-                        "b_after": b_after,
-                        "pre": pre,
-                        "post": post,
-                        "wp_before_w": wp_before_w,
-                        "wp_after_w": wp_after_w,
-                        "win_loss": win_loss,
-                        "cls": cls,
-                        "is_sac": is_sac,
-                        "had_mate_before": had_mate_before,
-                        "has_mate_after": has_mate_after,
-                        "prev_opp_win_loss": prev_opp_win_loss,
-                    }
-                )
-                prev_opp_win_loss = win_loss
-
-            # Pass 2: Deep MultiPV=3 on non-trivial errors + top swings
-            pass2_indices = {
-                p["idx"]
-                for p in prelim
-                if p["cls"] in ("Inaccuracy", "Mistake", "Blunder", "Missed Win")
-            }
-            # Cap Pass 2 to at most 14 plies so even very messy blitz games finish quickly
-            if len(pass2_indices) > 14:
-                sorted_err = sorted(
-                    [p for p in prelim if p["idx"] in pass2_indices],
-                    key=lambda x: -x["win_loss"],
-                )
-                pass2_indices = {p["idx"] for p in sorted_err[:14]}
-
-            # Sharp best moves (up to 6) for Brilliant/Great MultiPV=2 verification
-            sharp_candidates = [
-                p
-                for p in prelim
-                if p["idx"] not in pass2_indices
-                and (p["idx"] + 1) > 6
-                and p["win_loss"] <= 1.8
-                and (
-                    p["is_sac"]
-                    or p["prev_opp_win_loss"] >= 15.0
-                    or p["b_before"].is_capture(p["move"])
-                    or p["b_after"].is_check()
-                )
-            ]
-            sharp_candidates.sort(
-                key=lambda x: (
-                    0 if x["is_sac"] else 1,
-                    -x["prev_opp_win_loss"],
-                    x["win_loss"],
-                )
-            )
-            sharp_best_indices = {p["idx"] for p in sharp_candidates[:6]}
-
-            deep_depth = min(20, target_depth + 2)
-            sorted_p2 = sorted(pass2_indices)
-            moves_out: list[MoveAnalysis] = []
-
-            for p in prelim:
-                idx = p["idx"]
-                b_before = p["b_before"]
-                b_after = p["b_after"]
-                move = p["move"]
-                pre = p["pre"]
-                post = p["post"]
-                cls = p["cls"]
-                win_loss = p["win_loss"]
-                mover_is_white = b_before.turn == chess.WHITE
-
-                alternatives: list[EngineLine] = []
-                best_pv = pre["pv"]
-                refutation_pv = post["pv"]
-                second_best_wp_gap: float | None = None
-
-                if idx in pass2_indices:
-                    if progress_cb:
-                        pos = sorted_p2.index(idx) + 1
-                        progress_cb(
-                            pos,
-                            max(1, len(sorted_p2)),
-                            f"Deep-analyzing critical position {pos}/{len(sorted_p2)}",
-                        )
-                    multi = self._analyse_position(
-                        engine, b_before, depth=deep_depth, multipv=3, time_limit=1.4
-                    )
-                    if multi and multi[0]["pv"]:
-                        best_pv = multi[0]["pv"]
-                        pre = multi[0]
-                    if len(multi) >= 2:
-                        wp1_w = win_prob_white(multi[0]["cp"], multi[0]["mate"], b_before)
-                        wp2_w = win_prob_white(multi[1]["cp"], multi[1]["mate"], b_before)
-                        wp1_m = wp1_w if mover_is_white else 100.0 - wp1_w
-                        wp2_m = wp2_w if mover_is_white else 100.0 - wp2_w
-                        second_best_wp_gap = max(0.0, wp1_m - wp2_m)
-                    for rank_i, line in enumerate(multi, start=1):
-                        if not line["pv"]:
-                            continue
-                        lsan, luci = _pv_to_san(b_before, line["pv"], max_plies=6)
-                        alternatives.append(
-                            EngineLine(
-                                rank=rank_i,
-                                move_san=lsan[0],
-                                move_uci=luci[0],
-                                eval_cp=line["cp"],
-                                mate=line["mate"],
-                                line_san=lsan,
-                                line_uci=luci,
-                            )
-                        )
-                    ref_res = self._analyse_position(
-                        engine, b_after, depth=deep_depth, multipv=1, time_limit=1.2
-                    )[0]
-                    if ref_res["pv"]:
-                        refutation_pv = ref_res["pv"]
-                        post = ref_res
-                elif idx in sharp_best_indices:
-                    multi = self._analyse_position(
-                        engine, b_before, depth=target_depth, multipv=2, time_limit=0.35
-                    )
-                    if multi and multi[0]["pv"]:
-                        best_pv = multi[0]["pv"]
-                        pre = multi[0]
-                    if len(multi) >= 2:
-                        wp1_w = win_prob_white(multi[0]["cp"], multi[0]["mate"], b_before)
-                        wp2_w = win_prob_white(multi[1]["cp"], multi[1]["mate"], b_before)
-                        wp1_m = wp1_w if mover_is_white else 100.0 - wp1_w
-                        wp2_m = wp2_w if mover_is_white else 100.0 - wp2_w
-                        second_best_wp_gap = max(0.0, wp1_m - wp2_m)
-                    for rank_i, line in enumerate(multi, start=1):
-                        if not line["pv"]:
-                            continue
-                        lsan, luci = _pv_to_san(b_before, line["pv"], max_plies=6)
-                        alternatives.append(
-                            EngineLine(
-                                rank=rank_i,
-                                move_san=lsan[0],
-                                move_uci=luci[0],
-                                eval_cp=line["cp"],
-                                mate=line["mate"],
-                                line_san=lsan,
-                                line_uci=luci,
-                            )
-                        )
-
-                best_move = best_pv[0] if best_pv else move
-                best_san = b_before.san(best_move)
-                best_line_san, best_line_uci = _pv_to_san(b_before, best_pv, max_plies=8)
-                ref_line_san, ref_line_uci = _pv_to_san(b_after, refutation_pv, max_plies=8)
-
-                # Recompute win_prob, classification & accuracy after possible deep refinement
-                wp_before_w = win_prob_white(pre["cp"], pre["mate"], b_before)
-                wp_after_w = win_prob_white(post["cp"], post["mate"], b_after)
-                mover_wp_before = wp_before_w if mover_is_white else 100.0 - wp_before_w
-                mover_wp_after = wp_after_w if mover_is_white else 100.0 - wp_after_w
-                if move == best_move:
-                    win_loss = 0.0
-                else:
-                    win_loss = max(0.0, mover_wp_before - mover_wp_after)
-
-                if idx in sharp_best_indices:
-                    cls = classify_move(
-                        played_uci=move.uci(),
-                        best_uci=best_move.uci(),
-                        win_loss=win_loss,
-                        mover_wp_before=mover_wp_before,
-                        mover_wp_after=mover_wp_after,
-                        had_mate_before=p["had_mate_before"],
-                        has_mate_after=p["has_mate_after"],
-                        ply=idx + 1,
-                        eval_before_cp=pre["cp"],
-                        is_sacrifice=p["is_sac"],
-                        second_best_wp_gap=second_best_wp_gap,
-                        prev_opp_win_loss=p["prev_opp_win_loss"],
-                    )
-
-                alt_dicts = [a.model_dump() for a in alternatives]
-                facts = extract_move_facts(
-                    board_before=b_before,
-                    played_move=move,
-                    best_move=best_move,
-                    best_line_uci=best_line_uci,
-                    refutation_line_uci=ref_line_uci,
-                    eval_before_cp=pre["cp"],
-                    eval_after_cp=post["cp"],
-                    mate_before=pre["mate"],
-                    mate_after=post["mate"],
-                    win_prob_loss=win_loss,
-                    classification=cls,
-                    alternatives=alt_dicts,
-                )
-
-                moves_out.append(
-                    MoveAnalysis(
-                        ply=idx + 1,
-                        move_number=b_before.fullmove_number,
-                        color="white" if mover_is_white else "black",
-                        san=b_before.san(move),
-                        uci=move.uci(),
-                        fen_before=b_before.fen(),
-                        fen_after=b_after.fen(),
-                        eval_before_cp=pre["cp"],
-                        eval_after_cp=post["cp"],
-                        mate_before=pre["mate"],
-                        mate_after=post["mate"],
-                        win_prob_before=round(wp_before_w, 2),
-                        win_prob_after=round(wp_after_w, 2),
-                        win_prob_loss=round(win_loss, 2),
-                        accuracy=move_accuracy(win_loss),
-                        classification=cls,  # type: ignore[arg-type]
-                        best_move_san=best_san,
-                        best_move_uci=best_move.uci(),
-                        best_line_san=best_line_san,
-                        best_line_uci=best_line_uci,
-                        refutation_line_san=ref_line_san,
-                        refutation_line_uci=ref_line_uci,
-                        alternatives=alternatives,
-                        is_critical=False,
-                        facts=facts,
-                    )
-                )
-
-        # Pick up to 8 Critical Moments (errors prioritized, plus up to 2 Brilliant/Great highlights)
-        critical_candidates = [
-            m
-            for m in moves_out
-            if m.classification in ("Inaccuracy", "Mistake", "Blunder", "Missed Win")
-            and (resolved_color is None or m.color == resolved_color)
-        ]
-        if not critical_candidates:
-            critical_candidates = [
-                m
-                for m in moves_out
-                if m.classification in ("Inaccuracy", "Mistake", "Blunder", "Missed Win")
-            ]
-        critical_candidates.sort(key=lambda m: -m.win_prob_loss)
-        chosen_critical = list(critical_candidates[:8])
-        if len(chosen_critical) < 8:
-            highlights = [
-                m
-                for m in moves_out
-                if m.classification in ("Brilliant", "Great")
-                and (resolved_color is None or m.color == resolved_color)
-                and m not in chosen_critical
-            ]
-            if not highlights:
-                highlights = [
-                    m
-                    for m in moves_out
-                    if m.classification in ("Brilliant", "Great") and m not in chosen_critical
-                ]
-            highlights.sort(key=lambda m: (0 if m.classification == "Brilliant" else 1, m.ply))
-            slots = min(2, 8 - len(chosen_critical))
-            chosen_critical.extend(highlights[:slots])
-
-        critical_plies = sorted(m.ply for m in chosen_critical)
-        critical_set = set(critical_plies)
-        for m in moves_out:
-            m.is_critical = m.ply in critical_set
-
-        w_accs = [m.accuracy for m in moves_out if m.color == "white"]
-        b_accs = [m.accuracy for m in moves_out if m.color == "black"]
-        white_accuracy = round(sum(w_accs) / len(w_accs), 1) if w_accs else 100.0
-        black_accuracy = round(sum(b_accs) / len(b_accs), 1) if b_accs else 100.0
-
-        w_elo = _parse_elo(headers.get("WhiteElo"))
-        b_elo = _parse_elo(headers.get("BlackElo"))
-
-        return GameReview(
-            game_id=game_hash[:12],
-            game_hash=game_hash,
-            headers=headers,
-            player_color=resolved_color,  # type: ignore[arg-type]
-            white_accuracy=white_accuracy,
-            black_accuracy=black_accuracy,
-            white_rating_est=_estimate_game_rating(white_accuracy, w_elo, b_elo),
-            black_rating_est=_estimate_game_rating(black_accuracy, b_elo, w_elo),
-            phase_stats=_compute_phase_stats(moves_out),
-            critical_plies=critical_plies,
-            moves=moves_out,
-        )
-
-    def evaluate_what_if(
-        self,
-        fen: str,
-        candidate_move_str: str,
-        actual_move_uci: str | None = None,
-    ) -> dict[str, Any]:
-        board = chess.Board(fen)
-        raw = (candidate_move_str or "").strip()
-        move: chess.Move | None = None
-
+def _parse_uci_pv(board: chess.Board, pv_uci: list[str]) -> list[chess.Move]:
+    """Parse UCI move strings into validated chess.Move objects along a board."""
+    b = board.copy(stack=False)
+    moves: list[chess.Move] = []
+    for raw in pv_uci:
+        if not isinstance(raw, str):
+            break
         try:
-            move = board.parse_san(raw)
+            mv = chess.Move.from_uci(raw.strip())
         except ValueError:
-            try:
-                cand = chess.Move.from_uci(raw)
-                if cand in board.legal_moves:
-                    move = cand
-            except ValueError:
-                move = None
+            break
+        if mv not in b.legal_moves:
+            break
+        moves.append(mv)
+        b.push(mv)
+    return moves
 
-        if move is None or move not in board.legal_moves:
-            return {
-                "legal": False,
-                "error": f"'{candidate_move_str}' is not a legal move in this position.",
-            }
 
-        cand_san = board.san(move)
-        board_after = board.copy(stack=False)
-        board_after.push(move)
+def _normalize_raw_eval(board: chess.Board, raw: Any) -> dict[str, Any]:
+    """Normalize a raw eval dict or Pydantic model into internal cp/mate/Move-PV format."""
+    if board.is_game_over():
+        return _terminal_eval(board)
+    if raw is None:
+        return {"cp": 0, "mate": None, "pv": []}
+    if hasattr(raw, "model_dump"):
+        raw = raw.model_dump()
+    cp = raw.get("cp")
+    mate = raw.get("mate")
+    raw_pv = list(raw.get("pv") or [])
+    if raw_pv and isinstance(raw_pv[0], chess.Move):
+        pv = raw_pv
+    else:
+        pv = _parse_uci_pv(board, [str(x) for x in raw_pv])
+    return {"cp": cp, "mate": mate, "pv": pv}
 
-        depth = min(18, settings.stockfish_depth)
-        with self._lock:
-            engine = self._get_engine()
-            multi = self._analyse_position(engine, board, depth=depth, multipv=2, time_limit=1.2)
-            post = self._analyse_position(engine, board_after, depth=depth, multipv=1, time_limit=1.2)[0]
 
-        pre = multi[0]
-        best_pv = pre["pv"]
-        best_move = best_pv[0] if best_pv else move
-        best_san = board.san(best_move)
-        best_line_san, best_line_uci = _pv_to_san(board, best_pv, max_plies=8)
-        ref_line_san, ref_line_uci = _pv_to_san(board_after, post["pv"], max_plies=8)
+def _game_over_outcome_text(board: chess.Board) -> tuple[str | None, int | None, int | None]:
+    """Return (outcome_text, cp, mate) for a terminal board, or (None, None, None)."""
+    if not board.is_game_over():
+        return None, None, None
+    outcome = board.outcome()
+    if board.is_checkmate():
+        winner = "White" if board.turn == chess.BLACK else "Black"
+        cp = 10000 if board.turn == chess.BLACK else -10000
+        return f"Checkmate — {winner} wins", cp, 0
+    if board.is_stalemate():
+        return "Draw by stalemate", 0, None
+    if outcome is not None:
+        return f"Game over ({outcome.termination.name.replace('_', ' ').title()})", 0, None
+    return "Game over", 0, None
 
-        wp_before_w = win_prob_white(pre["cp"], pre["mate"], board)
-        wp_after_w = win_prob_white(post["cp"], post["mate"], board_after)
-        mover_is_white = board.turn == chess.WHITE
+
+def _parse_move_on_board(board: chess.Board, move_str: str) -> chess.Move | None:
+    """Parse a SAN or UCI move string and verify legality on `board`."""
+    raw = (move_str or "").strip()
+    if not raw:
+        return None
+    try:
+        cand = board.parse_san(raw)
+        if cand in board.legal_moves:
+            return cand
+    except ValueError:
+        pass
+    try:
+        cand = chess.Move.from_uci(raw)
+        if cand in board.legal_moves:
+            return cand
+    except ValueError:
+        pass
+    return None
+
+
+def _build_alternatives(board: chess.Board, multi: list[dict[str, Any]], max_plies: int = 6) -> list[EngineLine]:
+    """Convert normalized MultiPV lines into EngineLine objects."""
+    alternatives: list[EngineLine] = []
+    for rank_i, line in enumerate(multi, start=1):
+        if not line.get("pv"):
+            continue
+        lsan, luci = _pv_to_san(board, line["pv"], max_plies=max_plies)
+        if not lsan:
+            continue
+        alternatives.append(
+            EngineLine(
+                rank=rank_i,
+                move_san=lsan[0],
+                move_uci=luci[0],
+                eval_cp=line["cp"],
+                mate=line["mate"],
+                line_san=lsan,
+                line_uci=luci,
+            )
+        )
+    return alternatives
+
+
+def _second_best_gap(board: chess.Board, multi: list[dict[str, Any]]) -> float | None:
+    """Compute win-probability gap between top-1 and top-2 moves for the side to move."""
+    if len(multi) < 2:
+        return None
+    mover_is_white = board.turn == chess.WHITE
+    wp1_w = win_prob_white(multi[0]["cp"], multi[0]["mate"], board)
+    wp2_w = win_prob_white(multi[1]["cp"], multi[1]["mate"], board)
+    wp1_m = wp1_w if mover_is_white else 100.0 - wp1_w
+    wp2_m = wp2_w if mover_is_white else 100.0 - wp2_w
+    return max(0.0, wp1_m - wp2_m)
+
+
+def extract_pgn_positions(
+    pgn_text: str,
+    player_username: str | None = None,
+    player_color: str | None = None,
+    depth: int | None = None,
+) -> dict[str, Any]:
+    """Parse PGN and extract all N+1 board states, FENs, and metadata without running Stockfish."""
+    headers, game = parse_pgn(pgn_text)
+    target_depth = max(8, min(24, depth or settings.stockfish_depth))
+
+    resolved_color = player_color
+    if resolved_color is None and player_username:
+        u = player_username.strip().lower()
+        if headers.get("White", "").strip().lower() == u:
+            resolved_color = "white"
+        elif headers.get("Black", "").strip().lower() == u:
+            resolved_color = "black"
+
+    mainline = list(game.mainline_moves())
+    game_hash = hashlib.sha256(f"{pgn_text.strip()}|d={target_depth}".encode()).hexdigest()[:24]
+
+    board = game.board()
+    positions_before: list[chess.Board] = []
+    for move in mainline:
+        positions_before.append(board.copy(stack=False))
+        board.push(move)
+    final_board = board.copy(stack=False)
+    all_boards = positions_before + [final_board]
+
+    book_evals: dict[int, dict[str, Any]] = {}
+    for i in range(min(8, len(all_boards))):
+        b = all_boards[i]
+        if b.is_game_over():
+            break
+        hit = lookup_opening_book(b.fen())
+        if hit is None:
+            break
+        book_evals[i] = hit
+
+    single_move_indices: list[int] = []
+    single_move_uci: dict[int, str] = {}
+    for i in range(len(mainline)):
+        if i in book_evals:
+            continue
+        b = all_boards[i]
+        if not b.is_game_over() and b.legal_moves.count() == 1:
+            single_move_indices.append(i)
+            single_move_uci[i] = mainline[i].uci()
+
+    return {
+        "headers": headers,
+        "resolved_color": resolved_color,
+        "game_hash": game_hash,
+        "target_depth": target_depth,
+        "mainline": mainline,
+        "all_boards": all_boards,
+        "fens": [b.fen() for b in all_boards],
+        "moves_uci": [m.uci() for m in mainline],
+        "game_over_indices": [i for i, b in enumerate(all_boards) if b.is_game_over()],
+        "book_evals": book_evals,
+        "single_move_indices": single_move_indices,
+        "single_move_uci": single_move_uci,
+    }
+
+
+def _compute_prelim_and_pass2_plan(
+    mainline: list[chess.Move],
+    all_boards: list[chess.Board],
+    evals: list[dict[str, Any]],
+    target_depth: int,
+    *,
+    max_pass2: int = 14,
+    max_sharp: int = 6,
+    fast_mode: bool = False,
+) -> tuple[list[dict[str, Any]], set[int], set[int], int]:
+    """Build initial Pass-1 classifications and select plies for Pass-2 MultiPV refinement."""
+    prelim: list[dict[str, Any]] = []
+    prev_opp_win_loss = 0.0
+    for idx, move in enumerate(mainline):
+        b_before = all_boards[idx]
+        b_after = all_boards[idx + 1]
+        pre = evals[idx]
+        post = evals[idx + 1]
+
+        wp_before_w = win_prob_white(pre["cp"], pre["mate"], b_before)
+        wp_after_w = win_prob_white(post["cp"], post["mate"], b_after)
+        mover_is_white = b_before.turn == chess.WHITE
         mover_wp_before = wp_before_w if mover_is_white else 100.0 - wp_before_w
         mover_wp_after = wp_after_w if mover_is_white else 100.0 - wp_after_w
-        win_loss = 0.0 if move == best_move else max(0.0, mover_wp_before - mover_wp_after)
+
+        best_pv = pre["pv"]
+        best_move = best_pv[0] if best_pv else move
+        if move == best_move:
+            win_loss = 0.0
+        else:
+            win_loss = max(0.0, mover_wp_before - mover_wp_after)
 
         had_mate_before = pre["mate"] is not None and (
             (mover_is_white and pre["mate"] > 0) or (not mover_is_white and pre["mate"] < 0)
@@ -699,6 +418,7 @@ class StockfishAnalyzer:
         has_mate_after = post["mate"] is not None and (
             (mover_is_white and post["mate"] > 0) or (not mover_is_white and post["mate"] < 0)
         )
+        is_sac = _is_piece_sacrifice(b_before, b_after, move)
 
         cls = classify_move(
             played_uci=move.uci(),
@@ -708,29 +428,211 @@ class StockfishAnalyzer:
             mover_wp_after=mover_wp_after,
             had_mate_before=had_mate_before,
             has_mate_after=has_mate_after,
-            ply=board.fullmove_number * 2,
+            ply=idx + 1,
             eval_before_cp=pre["cp"],
+            is_sacrifice=is_sac,
+            prev_opp_win_loss=prev_opp_win_loss,
         )
+        prelim.append(
+            {
+                "idx": idx,
+                "move": move,
+                "b_before": b_before,
+                "b_after": b_after,
+                "pre": pre,
+                "post": post,
+                "wp_before_w": wp_before_w,
+                "wp_after_w": wp_after_w,
+                "win_loss": win_loss,
+                "cls": cls,
+                "is_sac": is_sac,
+                "had_mate_before": had_mate_before,
+                "has_mate_after": has_mate_after,
+                "prev_opp_win_loss": prev_opp_win_loss,
+            }
+        )
+        prev_opp_win_loss = win_loss
 
-        alt_dicts = []
-        for rank_i, line in enumerate(multi, start=1):
-            if not line["pv"]:
-                continue
-            lsan, luci = _pv_to_san(board, line["pv"], max_plies=6)
-            alt_dicts.append(
-                {
-                    "rank": rank_i,
-                    "move_san": lsan[0],
-                    "move_uci": luci[0],
-                    "eval_cp": line["cp"],
-                    "mate": line["mate"],
-                    "line_san": lsan,
-                    "line_uci": luci,
-                }
+    pass2_indices = {
+        p["idx"]
+        for p in prelim
+        if p["cls"] in ("Inaccuracy", "Mistake", "Blunder", "Missed Win")
+    }
+    bounded_max_p2 = max(1, min(24, max_pass2))
+    if len(pass2_indices) > bounded_max_p2:
+        sorted_err = sorted(
+            [p for p in prelim if p["idx"] in pass2_indices],
+            key=lambda x: -x["win_loss"],
+        )
+        pass2_indices = {p["idx"] for p in sorted_err[:bounded_max_p2]}
+
+    sharp_candidates = [
+        p
+        for p in prelim
+        if p["idx"] not in pass2_indices
+        and (p["idx"] + 1) > 6
+        and p["win_loss"] <= 1.8
+        and (
+            p["is_sac"]
+            or p["prev_opp_win_loss"] >= 15.0
+            or p["b_before"].is_capture(p["move"])
+            or p["b_after"].is_check()
+        )
+    ]
+    sharp_candidates.sort(
+        key=lambda x: (
+            0 if x["is_sac"] else 1,
+            -x["prev_opp_win_loss"],
+            x["win_loss"],
+        )
+    )
+    bounded_max_sharp = max(0, min(10, max_sharp))
+    sharp_best_indices = {p["idx"] for p in sharp_candidates[:bounded_max_sharp]}
+    deep_depth = min(18, target_depth) if fast_mode else min(20, target_depth + 2)
+    return prelim, pass2_indices, sharp_best_indices, deep_depth
+
+
+def _format_pass2_plan(
+    all_boards: list[chess.Board],
+    evals: list[dict[str, Any]],
+    pass2_indices: set[int],
+    sharp_best_indices: set[int],
+    deep_depth: int,
+) -> dict[str, Any]:
+    skip_p2a_indices = [
+        idx
+        for idx in sorted(pass2_indices)
+        if all_boards[idx + 1].is_game_over() or len(evals[idx + 1]["pv"]) >= 4
+    ]
+    return {
+        "pass2_indices": sorted(pass2_indices),
+        "sharp_best_indices": sorted(sharp_best_indices),
+        "skip_p2a_indices": skip_p2a_indices,
+        "deep_depth": deep_depth,
+    }
+
+
+def plan_pass2_from_evals(
+    pgn_text: str,
+    pass1_evals: list[Any],
+    depth: int | None = None,
+    *,
+    max_pass2: int = 8,
+    max_sharp: int = 4,
+    fast_mode: bool = True,
+) -> dict[str, Any]:
+    """Compute Pass-2 MultiPV indices and sharp highlight indices from Pass-1 browser/engine evals."""
+    parsed = extract_pgn_positions(pgn_text, depth=depth)
+    all_boards: list[chess.Board] = parsed["all_boards"]
+    mainline: list[chess.Move] = parsed["mainline"]
+    evals = [
+        _normalize_raw_eval(b, pass1_evals[i] if i < len(pass1_evals) else None)
+        for i, b in enumerate(all_boards)
+    ]
+    _, pass2_indices, sharp_best_indices, deep_depth = _compute_prelim_and_pass2_plan(
+        mainline,
+        all_boards,
+        evals,
+        parsed["target_depth"],
+        max_pass2=max_pass2,
+        max_sharp=max_sharp,
+        fast_mode=fast_mode,
+    )
+    return _format_pass2_plan(all_boards, evals, pass2_indices, sharp_best_indices, deep_depth)
+
+
+def _lookup_idx(mapping: dict[Any, Any] | None, idx: int) -> Any:
+    if not mapping:
+        return None
+    if idx in mapping:
+        return mapping[idx]
+    return mapping.get(str(idx))
+
+
+def _assemble_review_from_prelim(
+    *,
+    headers: dict[str, str],
+    resolved_color: str | None,
+    game_hash: str,
+    prelim: list[dict[str, Any]],
+    pass2_indices: set[int],
+    sharp_best_indices: set[int],
+    pass2_before: dict[Any, list[Any]] | None = None,
+    pass2_after: dict[Any, Any] | None = None,
+    sharp_before: dict[Any, list[Any]] | None = None,
+) -> GameReview:
+    """Construct full GameReview with tactical/positional facts from Pass-1 + Pass-2 evals."""
+    moves_out: list[MoveAnalysis] = []
+
+    for p in prelim:
+        idx = p["idx"]
+        b_before: chess.Board = p["b_before"]
+        b_after: chess.Board = p["b_after"]
+        move: chess.Move = p["move"]
+        pre = p["pre"]
+        post = p["post"]
+        cls = p["cls"]
+        mover_is_white = b_before.turn == chess.WHITE
+
+        alternatives: list[EngineLine] = []
+        best_pv = pre["pv"]
+        refutation_pv = post["pv"]
+        second_best_wp_gap: float | None = None
+
+        if idx in pass2_indices:
+            raw_multi = _lookup_idx(pass2_before, idx) or []
+            multi = [_normalize_raw_eval(b_before, item) for item in raw_multi]
+            if multi and multi[0]["pv"]:
+                best_pv = multi[0]["pv"]
+                pre = multi[0]
+            second_best_wp_gap = _second_best_gap(b_before, multi)
+            alternatives = _build_alternatives(b_before, multi, max_plies=6)
+
+            raw_ref = _lookup_idx(pass2_after, idx)
+            if raw_ref is not None:
+                ref_res = _normalize_raw_eval(b_after, raw_ref)
+                if ref_res["pv"]:
+                    refutation_pv = ref_res["pv"]
+                    post = ref_res
+        elif idx in sharp_best_indices:
+            raw_multi = _lookup_idx(sharp_before, idx) or []
+            multi = [_normalize_raw_eval(b_before, item) for item in raw_multi]
+            if multi and multi[0]["pv"]:
+                best_pv = multi[0]["pv"]
+                pre = multi[0]
+            second_best_wp_gap = _second_best_gap(b_before, multi)
+            alternatives = _build_alternatives(b_before, multi, max_plies=6)
+
+        best_move = best_pv[0] if best_pv else move
+        best_san = b_before.san(best_move)
+        best_line_san, best_line_uci = _pv_to_san(b_before, best_pv, max_plies=8)
+        ref_line_san, ref_line_uci = _pv_to_san(b_after, refutation_pv, max_plies=8)
+
+        wp_before_w = win_prob_white(pre["cp"], pre["mate"], b_before)
+        wp_after_w = win_prob_white(post["cp"], post["mate"], b_after)
+        mover_wp_before = wp_before_w if mover_is_white else 100.0 - wp_before_w
+        mover_wp_after = wp_after_w if mover_is_white else 100.0 - wp_after_w
+        win_loss = 0.0 if move == best_move else max(0.0, mover_wp_before - mover_wp_after)
+
+        if idx in sharp_best_indices:
+            cls = classify_move(
+                played_uci=move.uci(),
+                best_uci=best_move.uci(),
+                win_loss=win_loss,
+                mover_wp_before=mover_wp_before,
+                mover_wp_after=mover_wp_after,
+                had_mate_before=p["had_mate_before"],
+                has_mate_after=p["has_mate_after"],
+                ply=idx + 1,
+                eval_before_cp=pre["cp"],
+                is_sacrifice=p["is_sac"],
+                second_best_wp_gap=second_best_wp_gap,
+                prev_opp_win_loss=p["prev_opp_win_loss"],
             )
 
+        alt_dicts = [a.model_dump() for a in alternatives]
         facts = extract_move_facts(
-            board_before=board,
+            board_before=b_before,
             played_move=move,
             best_move=best_move,
             best_line_uci=best_line_uci,
@@ -744,218 +646,322 @@ class StockfishAnalyzer:
             alternatives=alt_dicts,
         )
 
+        moves_out.append(
+            MoveAnalysis(
+                ply=idx + 1,
+                move_number=b_before.fullmove_number,
+                color="white" if mover_is_white else "black",
+                san=b_before.san(move),
+                uci=move.uci(),
+                fen_before=b_before.fen(),
+                fen_after=b_after.fen(),
+                eval_before_cp=pre["cp"],
+                eval_after_cp=post["cp"],
+                mate_before=pre["mate"],
+                mate_after=post["mate"],
+                win_prob_before=round(wp_before_w, 2),
+                win_prob_after=round(wp_after_w, 2),
+                win_prob_loss=round(win_loss, 2),
+                accuracy=move_accuracy(win_loss),
+                classification=cls,  # type: ignore[arg-type]
+                best_move_san=best_san,
+                best_move_uci=best_move.uci(),
+                best_line_san=best_line_san,
+                best_line_uci=best_line_uci,
+                refutation_line_san=ref_line_san,
+                refutation_line_uci=ref_line_uci,
+                alternatives=alternatives,
+                is_critical=False,
+                facts=facts,
+            )
+        )
+
+    critical_candidates = [
+        m
+        for m in moves_out
+        if m.classification in ("Inaccuracy", "Mistake", "Blunder", "Missed Win")
+        and (resolved_color is None or m.color == resolved_color)
+    ]
+    if not critical_candidates:
+        critical_candidates = [
+            m
+            for m in moves_out
+            if m.classification in ("Inaccuracy", "Mistake", "Blunder", "Missed Win")
+        ]
+    critical_candidates.sort(key=lambda m: -m.win_prob_loss)
+    chosen_critical = list(critical_candidates[:8])
+    if len(chosen_critical) < 8:
+        highlights = [
+            m
+            for m in moves_out
+            if m.classification in ("Brilliant", "Great")
+            and (resolved_color is None or m.color == resolved_color)
+            and m not in chosen_critical
+        ]
+        if not highlights:
+            highlights = [
+                m
+                for m in moves_out
+                if m.classification in ("Brilliant", "Great") and m not in chosen_critical
+            ]
+        highlights.sort(key=lambda m: (0 if m.classification == "Brilliant" else 1, m.ply))
+        slots = min(2, 8 - len(chosen_critical))
+        chosen_critical.extend(highlights[:slots])
+
+    critical_plies = sorted(m.ply for m in chosen_critical)
+    critical_set = set(critical_plies)
+    for m in moves_out:
+        m.is_critical = m.ply in critical_set
+
+    w_accs = [m.accuracy for m in moves_out if m.color == "white"]
+    b_accs = [m.accuracy for m in moves_out if m.color == "black"]
+    white_accuracy = round(sum(w_accs) / len(w_accs), 1) if w_accs else 100.0
+    black_accuracy = round(sum(b_accs) / len(b_accs), 1) if b_accs else 100.0
+
+    w_elo = _parse_elo(headers.get("WhiteElo"))
+    b_elo = _parse_elo(headers.get("BlackElo"))
+
+    return GameReview(
+        game_id=game_hash[:12],
+        game_hash=game_hash,
+        headers=headers,
+        player_color=resolved_color,  # type: ignore[arg-type]
+        white_accuracy=white_accuracy,
+        black_accuracy=black_accuracy,
+        white_rating_est=_estimate_game_rating(white_accuracy, w_elo, b_elo),
+        black_rating_est=_estimate_game_rating(black_accuracy, b_elo, w_elo),
+        phase_stats=_compute_phase_stats(moves_out),
+        critical_plies=critical_plies,
+        moves=moves_out,
+    )
+
+
+def build_review_from_evals(
+    pgn_text: str,
+    pass1_evals: list[Any],
+    pass2_before: dict[Any, list[Any]] | None = None,
+    pass2_after: dict[Any, Any] | None = None,
+    sharp_before: dict[Any, list[Any]] | None = None,
+    player_username: str | None = None,
+    player_color: str | None = None,
+    depth: int | None = None,
+    *,
+    max_pass2: int = 14,
+    max_sharp: int = 6,
+    fast_mode: bool = False,
+) -> GameReview:
+    """Build a full grounded GameReview purely from precomputed engine evaluations."""
+    review, _ = build_review_and_plan_from_evals(
+        pgn_text=pgn_text,
+        pass1_evals=pass1_evals,
+        pass2_before=pass2_before,
+        pass2_after=pass2_after,
+        sharp_before=sharp_before,
+        player_username=player_username,
+        player_color=player_color,
+        depth=depth,
+        max_pass2=max_pass2,
+        max_sharp=max_sharp,
+        fast_mode=fast_mode,
+    )
+    return review
+
+
+def build_review_and_plan_from_evals(
+    pgn_text: str,
+    pass1_evals: list[Any],
+    pass2_before: dict[Any, list[Any]] | None = None,
+    pass2_after: dict[Any, Any] | None = None,
+    sharp_before: dict[Any, list[Any]] | None = None,
+    player_username: str | None = None,
+    player_color: str | None = None,
+    depth: int | None = None,
+    *,
+    max_pass2: int = 8,
+    max_sharp: int = 4,
+    fast_mode: bool = True,
+) -> tuple[GameReview, dict[str, Any]]:
+    """Build a GameReview and return its Pass-2 plan in one parse pass."""
+    parsed = extract_pgn_positions(
+        pgn_text,
+        player_username=player_username,
+        player_color=player_color,
+        depth=depth,
+    )
+    all_boards: list[chess.Board] = parsed["all_boards"]
+    mainline: list[chess.Move] = parsed["mainline"]
+    evals = [
+        _normalize_raw_eval(b, pass1_evals[i] if i < len(pass1_evals) else None)
+        for i, b in enumerate(all_boards)
+    ]
+    prelim, pass2_indices, sharp_best_indices, deep_depth = _compute_prelim_and_pass2_plan(
+        mainline,
+        all_boards,
+        evals,
+        parsed["target_depth"],
+        max_pass2=max_pass2,
+        max_sharp=max_sharp,
+        fast_mode=fast_mode,
+    )
+    review = _assemble_review_from_prelim(
+        headers=parsed["headers"],
+        resolved_color=parsed["resolved_color"],
+        game_hash=parsed["game_hash"],
+        prelim=prelim,
+        pass2_indices=pass2_indices,
+        sharp_best_indices=sharp_best_indices,
+        pass2_before=pass2_before,
+        pass2_after=pass2_after,
+        sharp_before=sharp_before,
+    )
+    plan = _format_pass2_plan(all_boards, evals, pass2_indices, sharp_best_indices, deep_depth)
+    return review, plan
+
+
+def build_what_if_from_evals(
+    fen: str,
+    candidate_move_str: str,
+    multi_before: list[Any],
+    post_after: Any,
+    actual_move_uci: str | None = None,
+) -> dict[str, Any]:
+    """Compute grounded What-If move analysis from precomputed before/after engine evals."""
+    board = chess.Board(fen)
+    move = _parse_move_on_board(board, candidate_move_str)
+    if move is None:
         return {
-            "legal": True,
-            "candidate_san": cand_san,
-            "candidate_uci": move.uci(),
-            "fen_after": board_after.fen(),
-            "eval_before_cp": pre["cp"],
-            "eval_after_cp": post["cp"],
-            "mate_before": pre["mate"],
-            "mate_after": post["mate"],
-            "win_prob_loss": round(win_loss, 2),
-            "classification": cls,
-            "best_move_san": best_san,
-            "best_move_uci": best_move.uci(),
-            "refutation_line_san": ref_line_san,
-            "refutation_line_uci": ref_line_uci,
-            "best_line_san": best_line_san,
-            "actual_move_uci": actual_move_uci,
-            "facts": facts,
+            "legal": False,
+            "error": f"'{candidate_move_str}' is not a legal move in this position.",
         }
 
-    def evaluate_position(
-        self, fen: str, depth: int = 14, multipv: int = 3
-    ) -> dict[str, Any]:
-        board = chess.Board(fen)
-        bounded_depth = max(6, min(20, depth))
-        bounded_pv = max(1, min(5, multipv))
-        cache_key = (board.fen(), bounded_depth, bounded_pv)
-        if cache_key in self._pos_cache:
-            return self._pos_cache[cache_key]
+    cand_san = board.san(move)
+    board_after = board.copy(stack=False)
+    board_after.push(move)
 
-        if board.is_game_over():
-            outcome = board.outcome()
-            if board.is_checkmate():
-                winner = "White" if board.turn == chess.BLACK else "Black"
-                outcome_text = f"Checkmate — {winner} wins"
-                cp = 10000 if board.turn == chess.BLACK else -10000
-                mate = 0
-            elif board.is_stalemate():
-                outcome_text = "Draw by stalemate"
-                cp, mate = 0, None
-            elif outcome is not None:
-                outcome_text = f"Game over ({outcome.termination.name.replace('_', ' ').title()})"
-                cp, mate = 0, None
-            else:
-                outcome_text = "Game over"
-                cp, mate = 0, None
-            result = {
-                "fen": board.fen(),
-                "turn": "white" if board.turn == chess.WHITE else "black",
-                "eval_cp": cp,
-                "mate": mate,
-                "win_prob_white": round(win_prob_white(cp, mate, board), 2),
-                "lines": [],
-                "is_game_over": True,
-                "outcome_text": outcome_text,
-            }
-            return result
+    norm_multi = [_normalize_raw_eval(board, item) for item in (multi_before or [])]
+    if not norm_multi:
+        norm_multi = [_normalize_raw_eval(board, None)]
+    pre = norm_multi[0]
+    post = _normalize_raw_eval(board_after, post_after)
 
-        with self._lock:
-            engine = self._get_engine()
-            multi = self._analyse_position(
-                engine, board, depth=bounded_depth, multipv=bounded_pv, time_limit=0.6
-            )
+    best_pv = pre["pv"]
+    best_move = best_pv[0] if best_pv else move
+    best_san = board.san(best_move)
+    best_line_san, best_line_uci = _pv_to_san(board, best_pv, max_plies=8)
+    ref_line_san, ref_line_uci = _pv_to_san(board_after, post["pv"], max_plies=8)
 
-        lines: list[dict[str, Any]] = []
-        for rank_i, line in enumerate(multi, start=1):
-            if not line["pv"]:
-                continue
-            lsan, luci = _pv_to_san(board, line["pv"], max_plies=6)
-            lines.append(
-                {
-                    "rank": rank_i,
-                    "move_san": lsan[0],
-                    "move_uci": luci[0],
-                    "eval_cp": line["cp"],
-                    "mate": line["mate"],
-                    "line_san": lsan,
-                    "line_uci": luci,
-                }
-            )
+    wp_before_w = win_prob_white(pre["cp"], pre["mate"], board)
+    wp_after_w = win_prob_white(post["cp"], post["mate"], board_after)
+    mover_is_white = board.turn == chess.WHITE
+    mover_wp_before = wp_before_w if mover_is_white else 100.0 - wp_before_w
+    mover_wp_after = wp_after_w if mover_is_white else 100.0 - wp_after_w
+    win_loss = 0.0 if move == best_move else max(0.0, mover_wp_before - mover_wp_after)
 
-        top = multi[0] if multi else {"cp": 0, "mate": None}
-        result = {
+    had_mate_before = pre["mate"] is not None and (
+        (mover_is_white and pre["mate"] > 0) or (not mover_is_white and pre["mate"] < 0)
+    )
+    has_mate_after = post["mate"] is not None and (
+        (mover_is_white and post["mate"] > 0) or (not mover_is_white and post["mate"] < 0)
+    )
+
+    cls = classify_move(
+        played_uci=move.uci(),
+        best_uci=best_move.uci(),
+        win_loss=win_loss,
+        mover_wp_before=mover_wp_before,
+        mover_wp_after=mover_wp_after,
+        had_mate_before=had_mate_before,
+        has_mate_after=has_mate_after,
+        ply=board.fullmove_number * 2,
+        eval_before_cp=pre["cp"],
+    )
+
+    alt_dicts = [a.model_dump() for a in _build_alternatives(board, norm_multi, max_plies=6)]
+    facts = extract_move_facts(
+        board_before=board,
+        played_move=move,
+        best_move=best_move,
+        best_line_uci=best_line_uci,
+        refutation_line_uci=ref_line_uci,
+        eval_before_cp=pre["cp"],
+        eval_after_cp=post["cp"],
+        mate_before=pre["mate"],
+        mate_after=post["mate"],
+        win_prob_loss=win_loss,
+        classification=cls,
+        alternatives=alt_dicts,
+    )
+
+    return {
+        "legal": True,
+        "candidate_san": cand_san,
+        "candidate_uci": move.uci(),
+        "fen_after": board_after.fen(),
+        "eval_before_cp": pre["cp"],
+        "eval_after_cp": post["cp"],
+        "mate_before": pre["mate"],
+        "mate_after": post["mate"],
+        "win_prob_loss": round(win_loss, 2),
+        "classification": cls,
+        "best_move_san": best_san,
+        "best_move_uci": best_move.uci(),
+        "refutation_line_san": ref_line_san,
+        "refutation_line_uci": ref_line_uci,
+        "best_line_san": best_line_san,
+        "actual_move_uci": actual_move_uci,
+        "facts": facts,
+    }
+
+
+def format_position_eval(fen: str, multi_lines: list[Any]) -> dict[str, Any]:
+    """Format precomputed MultiPV position evaluations into the frontend eval-bar contract."""
+    board = chess.Board(fen)
+    outcome_text, term_cp, term_mate = _game_over_outcome_text(board)
+    if outcome_text is not None:
+        return {
             "fen": board.fen(),
             "turn": "white" if board.turn == chess.WHITE else "black",
-            "eval_cp": top["cp"],
-            "mate": top["mate"],
-            "win_prob_white": round(win_prob_white(top["cp"], top["mate"], board), 2),
-            "lines": lines,
-            "is_game_over": False,
-            "outcome_text": None,
+            "eval_cp": term_cp,
+            "mate": term_mate,
+            "win_prob_white": round(win_prob_white(term_cp, term_mate, board), 2),
+            "lines": [],
+            "is_game_over": True,
+            "outcome_text": outcome_text,
         }
-        if len(self._pos_cache) >= 500:
-            self._pos_cache.pop(next(iter(self._pos_cache)))
-        self._pos_cache[cache_key] = result
-        return result
 
-    def play_bot_move(self, fen: str, elo: int | None = 1000) -> dict[str, Any]:
-        board = chess.Board(fen)
-        if board.is_game_over():
-            ev = self.evaluate_position(board.fen())
-            return {
-                "game_over": True,
-                "outcome_text": ev["outcome_text"],
-                "eval_after": ev,
-            }
+    norm_multi = [_normalize_raw_eval(board, item) for item in (multi_lines or [])]
+    lines = [a.model_dump() for a in _build_alternatives(board, norm_multi, max_plies=6)]
+    top = norm_multi[0] if norm_multi else {"cp": 0, "mate": None}
+    return {
+        "fen": board.fen(),
+        "turn": "white" if board.turn == chess.WHITE else "black",
+        "eval_cp": top["cp"],
+        "mate": top["mate"],
+        "win_prob_white": round(win_prob_white(top["cp"], top["mate"], board), 2),
+        "lines": lines,
+        "is_game_over": False,
+        "outcome_text": None,
+    }
 
-        chosen: chess.Move | None = None
-        with self._lock:
-            engine = self._get_engine()
-            if elo is None or elo >= 3200:
-                res = engine.play(board, chess.engine.Limit(depth=14, time=0.4))
-                chosen = res.move
-            elif elo >= 1320:
-                try:
-                    engine.configure({"UCI_LimitStrength": True, "UCI_Elo": int(elo)})
-                    res = engine.play(board, chess.engine.Limit(depth=12, time=0.25))
-                    chosen = res.move
-                finally:
-                    engine.configure({"UCI_LimitStrength": False})
-            else:
-                legal_count = board.legal_moves.count()
-                multi = self._analyse_position(
-                    engine, board, depth=6, multipv=min(6, max(1, legal_count)), time_limit=0.15
-                )
-                candidates: list[tuple[chess.Move, int, int | None]] = []
-                for line in multi:
-                    pv = line.get("pv") or []
-                    if not pv:
-                        continue
-                    cp_w = line["cp"] if line["cp"] is not None else 0
-                    mate_w = line["mate"]
-                    score_mover = cp_w if board.turn == chess.WHITE else -cp_w
-                    mate_mover = (
-                        mate_w
-                        if mate_w is None
-                        else (mate_w if board.turn == chess.WHITE else -mate_w)
-                    )
-                    candidates.append((pv[0], score_mover, mate_mover))
 
-                if candidates:
-                    non_mate1 = [c for c in candidates if c[2] != -1]
-                    pool = non_mate1 if (elo >= 900 and non_mate1) else candidates
-                    best_score = max(c[1] for c in pool)
-                    clamped_elo = max(400, min(1319, int(elo)))
-                    temp = 260.0 - ((clamped_elo - 400) / 920.0) * 215.0
-                    weights = [
-                        math.exp(-max(0, best_score - c[1]) / max(20.0, temp))
-                        for c in pool
-                    ]
-                    chosen = random.choices([c[0] for c in pool], weights=weights, k=1)[0]
-
-        if chosen is None or chosen not in board.legal_moves:
-            chosen = next(iter(board.legal_moves))
-
-        bot_san = board.san(chosen)
-        board_after = board.copy(stack=False)
-        board_after.push(chosen)
-        eval_after = self.evaluate_position(board_after.fen(), depth=14, multipv=3)
-
+def apply_move_only(fen: str, move_str: str) -> dict[str, Any]:
+    """Validate and apply a move on `fen` without invoking Stockfish."""
+    board = chess.Board(fen)
+    move = _parse_move_on_board(board, move_str)
+    if move is None:
         return {
-            "game_over": False,
-            "bot_move_san": bot_san,
-            "bot_move_uci": chosen.uci(),
-            "fen_after": board_after.fen(),
-            "elo_used": elo,
-            "eval_after": eval_after,
+            "legal": False,
+            "error": f"'{move_str}' is not a legal move in this position.",
         }
-
-    def apply_sandbox_move(
-        self,
-        fen: str,
-        move_str: str,
-        bot_reply: bool = False,
-        bot_elo: int | None = 1000,
-    ) -> dict[str, Any]:
-        board = chess.Board(fen)
-        raw = (move_str or "").strip()
-        move: chess.Move | None = None
-        try:
-            move = board.parse_san(raw)
-        except ValueError:
-            try:
-                cand = chess.Move.from_uci(raw)
-                if cand in board.legal_moves:
-                    move = cand
-            except ValueError:
-                move = None
-
-        if move is None or move not in board.legal_moves:
-            return {
-                "legal": False,
-                "error": f"'{move_str}' is not a legal move in this position.",
-            }
-
-        move_san = board.san(move)
-        board_after = board.copy(stack=False)
-        board_after.push(move)
-        eval_after = self.evaluate_position(board_after.fen(), depth=14, multipv=3)
-
-        reply_data: dict[str, Any] | None = None
-        if bot_reply and not board_after.is_game_over():
-            reply_data = self.play_bot_move(board_after.fen(), elo=bot_elo)
-
-        return {
-            "legal": True,
-            "move_san": move_san,
-            "move_uci": move.uci(),
-            "fen_after": board_after.fen(),
-            "eval_after": eval_after,
-            "bot_reply": reply_data,
-        }
-
-
-analyzer = StockfishAnalyzer()
+    move_san = board.san(move)
+    board_after = board.copy(stack=False)
+    board_after.push(move)
+    outcome_text, _, _ = _game_over_outcome_text(board_after)
+    return {
+        "legal": True,
+        "move_san": move_san,
+        "move_uci": move.uci(),
+        "fen_after": board_after.fen(),
+        "is_game_over": outcome_text is not None,
+        "outcome_text": outcome_text,
+    }

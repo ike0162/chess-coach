@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-import time
+import chess
 from fastapi.testclient import TestClient
 
 from backend.app import app, store
@@ -24,30 +24,39 @@ def test_api_end_to_end(monkeypatch, tmp_path):
         # 1. Health & Index
         h = client.get("/api/health")
         assert h.status_code == 200
-        assert h.json()["stockfish_found"] is True
+        assert h.json()["engine"] == "browser_wasm"
+        assert h.json()["browser_wasm_supported"] is True
 
         idx = client.get("/")
         assert idx.status_code == 200
 
-        # 2. Analyze game
-        res = client.post("/api/analyze", json={"pgn": SAMPLE_PGN, "depth": 10})
-        assert res.status_code == 200
-        body = res.json()
+        # 2. Extract positions + build review (Browser WASM stateless flow)
+        pos_resp = client.post("/api/pgn/positions", json={"pgn": SAMPLE_PGN, "depth": 12})
+        assert pos_resp.status_code == 200
+        fens = pos_resp.json()["fens"]
+        assert len(fens) == 16
 
-        if body["status"] == "running":
-            job_id = body["job_id"]
-            review = None
-            for _ in range(60):
-                jr = client.get(f"/api/jobs/{job_id}").json()
-                if jr["status"] == "completed":
-                    review = jr["review"]
-                    break
-                assert jr["status"] != "failed", jr.get("error")
-                time.sleep(0.2)
-            assert review is not None
-        else:
-            review = body["review"]
+        pass1_evals = []
+        for idx_i, fen in enumerate(fens):
+            b = chess.Board(fen)
+            if b.is_game_over():
+                pass1_evals.append({"cp": 0, "mate": None, "pv": []})
+            else:
+                mv = next(iter(b.legal_moves)).uci()
+                cp = 350 if idx_i == 10 else (-300 if idx_i == 11 else 25)
+                pass1_evals.append({"cp": cp, "mate": None, "pv": [mv]})
 
+        build_resp = client.post(
+            "/api/review/build",
+            json={
+                "pgn": SAMPLE_PGN,
+                "depth": 12,
+                "include_pass2_plan": True,
+                "pass1_evals": pass1_evals,
+            },
+        )
+        assert build_resp.status_code == 200
+        review = build_resp.json()["review"]
         game_hash = review["game_hash"]
         assert len(review["moves"]) == 15
 
@@ -65,12 +74,27 @@ def test_api_end_to_end(monkeypatch, tmp_path):
 
         # 5. Interactive What-If (test White's alternative at ply 11 instead of 6. Nxe5)
         fen_ply10 = review["moves"][9]["fen_after"]
-        wi = client.post("/api/what-if", json={"fen": fen_ply10, "candidate_move": "Be2"})
+        wi = client.post(
+            "/api/what-if",
+            json={
+                "fen": fen_ply10,
+                "candidate_move": "Be2",
+                "precomputed_before": [{"cp": 35, "mate": None, "pv": ["c4e2"]}],
+                "precomputed_after": {"cp": 35, "mate": None, "pv": ["h5g6"]},
+            },
+        )
         assert wi.status_code == 200
         assert wi.json()["legal"] is True
         assert wi.json()["candidate_san"] == "Be2"
 
-        # 6. Ask endpoint
+        # 6. Detect-move + Ask endpoint
+        det = client.post(
+            "/api/detect-move",
+            json={"fen": fen_ply10, "question": "What if White played Be2 instead?"},
+        )
+        assert det.status_code == 200
+        assert det.json()["detected"] is True
+
         ask = client.post(
             "/api/ask",
             json={
@@ -78,31 +102,40 @@ def test_api_end_to_end(monkeypatch, tmp_path):
                 "ply": 11,
                 "fen": fen_ply10,
                 "question": "What if White played Be2 instead?",
+                "what_if_precomputed": {
+                    "candidate_move": "Be2",
+                    "before": [{"cp": 35, "mate": None, "pv": ["c4e2"]}],
+                    "after": {"cp": 35, "mate": None, "pv": ["h5g6"]},
+                },
             },
         )
         assert ask.status_code == 200
         assert ask.json()["what_if"]["candidate_san"] == "Be2"
 
-        # 7. Position eval + Sandbox move + Bot move endpoints
-        pe = client.post("/api/position-eval", json={"fen": fen_ply10, "depth": 10, "multipv": 3})
+        # 7. Position eval + Sandbox move endpoints
+        pe = client.post(
+            "/api/position-eval",
+            json={
+                "fen": fen_ply10,
+                "depth": 14,
+                "multipv": 3,
+                "precomputed_lines": [
+                    {"cp": 35, "mate": None, "pv": ["c4e2"]},
+                    {"cp": 15, "mate": None, "pv": ["d2d3"]},
+                    {"cp": 10, "mate": None, "pv": ["e1g1"]},
+                ],
+            },
+        )
         assert pe.status_code == 200
         assert len(pe.json()["lines"]) == 3
 
         sbm = client.post(
             "/api/sandbox/move",
-            json={"fen": fen_ply10, "move": "Be2", "bot_reply": True, "bot_elo": 800},
+            json={"fen": fen_ply10, "move": "Be2", "skip_eval": True},
         )
         assert sbm.status_code == 200
         assert sbm.json()["legal"] is True
         assert sbm.json()["move_san"] == "Be2"
-        assert sbm.json()["bot_reply"]["bot_move_san"]
-
-        bot_only = client.post(
-            "/api/sandbox/bot-move",
-            json={"fen": sbm.json()["bot_reply"]["fen_after"], "elo": 1500},
-        )
-        assert bot_only.status_code == 200
-        assert bot_only.json()["bot_move_san"]
 
         # 8. Reviews listing & fetch by hash
         rev_list = client.get("/api/reviews")
@@ -135,6 +168,7 @@ def test_frontend_route_and_static_assets():
         assert "no-store" in lr_resp.headers.get("cache-control", "")
 
         for hid in (
+            "brand-home-link",
             "resizer-chat-dock",
             "resizer-left-col",
             "resizer-right-col",
@@ -143,7 +177,10 @@ def test_frontend_route_and_static_assets():
             "resizer-feed-card",
             "btn-reset-layout",
         ):
-            assert hid in resp.text, f"Missing resize element {hid} in index.html"
+            assert hid in resp.text, f"Missing element {hid} in index.html"
+
+        for removed_id in ("open-benchmark-btn", "benchmark-modal", "setting-engine-mode"):
+            assert removed_id not in resp.text, f"Unexpected removed element {removed_id}"
 
         redir = client.get("/proto/2", follow_redirects=False)
         assert redir.status_code in (302, 307)

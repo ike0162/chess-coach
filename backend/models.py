@@ -86,13 +86,6 @@ class GameReview(BaseModel):
     summary: dict[str, Any] | None = None
 
 
-class AnalyzeRequest(BaseModel):
-    pgn: str
-    player_username: str | None = None
-    player_color: Literal["white", "black"] | None = None
-    depth: int | None = None
-
-
 class ExplainRequest(BaseModel):
     game_hash: str
     ply: int
@@ -119,9 +112,59 @@ class ExplainResponse(BaseModel):
     facts: dict[str, Any] = Field(default_factory=dict)
 
 
+class RawEvalLine(BaseModel):
+    cp: int | None = None
+    mate: int | None = None
+    pv: list[str] = Field(default_factory=list)
+
+
+class PgnPositionsRequest(BaseModel):
+    pgn: str
+    player_username: str | None = None
+    player_color: Literal["white", "black"] | None = None
+    depth: int | None = None
+
+
+class PlanPass2Request(BaseModel):
+    pgn: str
+    depth: int | None = None
+    pass1_evals: list[RawEvalLine]
+    max_pass2: int = 8
+    max_sharp: int = 4
+    fast_mode: bool = True
+
+
+class BuildReviewRequest(BaseModel):
+    pgn: str
+    player_username: str | None = None
+    player_color: Literal["white", "black"] | None = None
+    depth: int | None = None
+    bypass_cache: bool = False
+    include_pass2_plan: bool = False
+    max_pass2: int = 8
+    max_sharp: int = 4
+    fast_mode: bool = True
+    pass1_evals: list[RawEvalLine]
+    pass2_before: dict[str, list[RawEvalLine]] = Field(default_factory=dict)
+    pass2_after: dict[str, RawEvalLine] = Field(default_factory=dict)
+    sharp_before: dict[str, list[RawEvalLine]] = Field(default_factory=dict)
+
+
+class DetectMoveRequest(BaseModel):
+    fen: str
+    question: str
+
+
+class PrecomputedWhatIfPayload(BaseModel):
+    candidate_move: str
+    before: list[RawEvalLine]
+    after: RawEvalLine
+
+
 class SummaryRequest(BaseModel):
     game_hash: str
     force_refresh: bool = False
+    review: GameReview | None = None
 
 
 class GameSummary(BaseModel):
@@ -142,6 +185,7 @@ class AskRequest(BaseModel):
     candidate_move: str | None = None
     move_context: dict[str, Any] = Field(default_factory=dict)
     history: list[dict[str, str]] = Field(default_factory=list)
+    what_if_precomputed: PrecomputedWhatIfPayload | None = None
 
 
 class AskResponse(BaseModel):
@@ -158,6 +202,8 @@ class WhatIfRequest(BaseModel):
     actual_move_uci: str | None = None
     game_hash: str | None = None
     ply: int | None = None
+    precomputed_before: list[RawEvalLine] | None = None
+    precomputed_after: RawEvalLine | None = None
 
 
 class WhatIfResponse(BaseModel):
@@ -194,6 +240,7 @@ class PositionEvalRequest(BaseModel):
     fen: str
     depth: int = 14
     multipv: int = 3
+    precomputed_lines: list[RawEvalLine] | None = None
 
 
 class SandboxMoveRequest(BaseModel):
@@ -201,8 +248,5 @@ class SandboxMoveRequest(BaseModel):
     move: str
     bot_reply: bool = False
     bot_elo: int | None = 1000
-
-
-class BotMoveRequest(BaseModel):
-    fen: str
-    elo: int | None = 1000
+    skip_eval: bool = False
+    precomputed_eval_after: list[RawEvalLine] | None = None

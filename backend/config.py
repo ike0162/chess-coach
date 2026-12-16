@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 from pathlib import Path
 from dotenv import load_dotenv, set_key
 
@@ -19,31 +18,27 @@ PRESET_MODELS = [
         "id": "meta/muse-ember",
         "label": "Meta Muse Ember (Standard)",
     },
+    {
+        "id": "google/gemini-2.5-flash",
+        "label": "Gemini 2.5 Flash",
+    },
+    {
+        "id": "openai/gpt-4o-mini",
+        "label": "GPT-4o mini",
+    },
+    {
+        "id": "anthropic/claude-3.5-sonnet",
+        "label": "Claude 3.5 Sonnet",
+    },
+    {
+        "id": "deepseek/deepseek-chat-v3-0324:free",
+        "label": "DeepSeek V3 (Free)",
+    },
 ]
-
-
-def detect_stockfish_path() -> str | None:
-    env_path = os.getenv("STOCKFISH_PATH", "").strip()
-    if env_path and Path(env_path).is_file():
-        return env_path
-
-    which_path = shutil.which("stockfish")
-    if which_path:
-        return which_path
-
-    for candidate in (
-        "/opt/homebrew/bin/stockfish",
-        "/usr/local/bin/stockfish",
-        "/usr/bin/stockfish",
-    ):
-        if Path(candidate).is_file():
-            return candidate
-    return None
 
 
 class Settings:
     def __init__(self) -> None:
-        self.stockfish_path: str | None = detect_stockfish_path()
         self.openrouter_api_key: str = os.getenv("OPENROUTER_API_KEY", "").strip()
         self.openrouter_model: str = (
             os.getenv("OPENROUTER_MODEL", "meta/muse-ember-1.1:free").strip()
@@ -53,13 +48,10 @@ class Settings:
             self.stockfish_depth: int = max(8, min(24, int(os.getenv("STOCKFISH_DEPTH", "16"))))
         except ValueError:
             self.stockfish_depth = 16
-        self.stockfish_threads: int = min(4, os.cpu_count() or 2)
-        self.stockfish_hash_mb: int = 128
-        self.cache_db_path: Path = BASE_DIR / ".cache" / "chess_coach.db"
-
-    def reload_stockfish_path(self) -> str | None:
-        self.stockfish_path = detect_stockfish_path()
-        return self.stockfish_path
+        if os.getenv("VERCEL"):
+            self.cache_db_path: Path = Path("/tmp/chess_coach.db")
+        else:
+            self.cache_db_path: Path = BASE_DIR / ".cache" / "chess_coach.db"
 
     def update(
         self,
@@ -68,6 +60,8 @@ class Settings:
         stockfish_depth: int | None = None,
         persist: bool = True,
     ) -> None:
+        if os.getenv("VERCEL"):
+            persist = False
         if persist and not ENV_PATH.exists():
             ENV_PATH.touch()
 

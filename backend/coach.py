@@ -9,7 +9,6 @@ import httpx
 
 from backend.chess_facts import PIECE_NAMES, compute_positional_deltas
 from backend.config import settings
-from backend.engine import analyzer
 from backend.models import CoachExplanation, GameReview, GameSummary, MoveAnalysis
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -76,20 +75,22 @@ def _is_reasoning_model(model_id: str) -> bool:
 async def call_openrouter(
     messages: list[dict[str, str]],
     model: str | None = None,
+    api_key: str | None = None,
+    referer: str | None = None,
     temperature: float = 0.25,
     max_tokens: int = 4096,
 ) -> tuple[str | None, str | None, str | None]:
     """Returns (content, used_model, error_notice)."""
-    api_key = settings.openrouter_api_key
-    if not api_key:
-        return None, None, "Add an OpenRouter API key in Settings to enable Meta Muse Ember 1.1 coaching."
+    effective_key = (api_key or "").strip() or settings.openrouter_api_key
+    if not effective_key:
+        return None, None, "Add an OpenRouter API key in Settings to enable AI coaching."
 
-    used_model = model or settings.openrouter_model
+    used_model = (model or "").strip() or settings.openrouter_model
     headers = {
-        "Authorization": f"Bearer {api_key}",
+        "Authorization": f"Bearer {effective_key}",
         "Content-Type": "application/json",
-        "HTTP-Referer": "http://localhost:8000",
-        "X-Title": "Chess Coach Local",
+        "HTTP-Referer": (referer or "").strip() or "http://localhost:8000",
+        "X-Title": "Chess Coach Studio",
     }
     payload: dict[str, Any] = {
         "model": used_model,
@@ -112,7 +113,7 @@ async def call_openrouter(
             return (
                 None,
                 used_model,
-                f"OpenRouter rate-limited '{used_model}' (429). Showing engine-verified explanation — try switching to 'meta/muse-ember' in Settings.",
+                f"OpenRouter rate-limited '{used_model}' (429). Showing engine-verified explanation — try switching models in Settings.",
             )
         if resp.status_code == 401:
             return (
@@ -243,7 +244,12 @@ def _compute_best_move_details(move_context: dict[str, Any] | None) -> dict[str,
 
 
 async def explain_move(
-    move: MoveAnalysis, headers: dict[str, str] | None = None
+    move: MoveAnalysis,
+    headers: dict[str, str] | None = None,
+    *,
+    api_key: str | None = None,
+    model: str | None = None,
+    referer: str | None = None,
 ) -> CoachExplanation:
     det = (move.facts or {}).get("deterministic_explanation") or {
         "headline": f"{move.classification}: {move.san}",
@@ -264,6 +270,9 @@ async def explain_move(
             {"role": "system", "content": COACH_SYSTEM_PROMPT},
             {"role": "user", "content": user_prompt},
         ],
+        model=model,
+        api_key=api_key,
+        referer=referer,
         max_tokens=4096,
     )
 
@@ -341,7 +350,13 @@ def build_deterministic_summary(review: GameReview) -> GameSummary:
     )
 
 
-async def summarize_game(review: GameReview) -> GameSummary:
+async def summarize_game(
+    review: GameReview,
+    *,
+    api_key: str | None = None,
+    model: str | None = None,
+    referer: str | None = None,
+) -> GameSummary:
     det = build_deterministic_summary(review)
     crit_moves = [m for m in review.moves if m.ply in set(review.critical_plies)]
     verified_game = {
@@ -364,6 +379,9 @@ async def summarize_game(review: GameReview) -> GameSummary:
                 "content": f"Summarize this chess game using ONLY VERIFIED_GAME_FACTS. Return JSON.\n\nVERIFIED_GAME_FACTS:\n{json.dumps(verified_game, indent=2)}",
             },
         ],
+        model=model,
+        api_key=api_key,
+        referer=referer,
         max_tokens=4096,
     )
 
@@ -413,7 +431,13 @@ def detect_candidate_move_in_question(fen: str, question: str) -> str | None:
     return None
 
 
-async def answer_what_if(what_if_data: dict[str, Any]) -> tuple[str, str, str | None, str | None]:
+async def answer_what_if(
+    what_if_data: dict[str, Any],
+    *,
+    api_key: str | None = None,
+    model: str | None = None,
+    referer: str | None = None,
+) -> tuple[str, str, str | None, str | None]:
     facts = what_if_data["facts"]
     det = facts["deterministic_explanation"]
     det_text = (
@@ -431,6 +455,9 @@ async def answer_what_if(what_if_data: dict[str, Any]) -> tuple[str, str, str | 
             {"role": "system", "content": QA_SYSTEM_PROMPT},
             {"role": "user", "content": prompt},
         ],
+        model=model,
+        api_key=api_key,
+        referer=referer,
         max_tokens=4096,
     )
     if content:
@@ -444,14 +471,15 @@ async def ask_coach(
     candidate_move: str | None = None,
     move_context: dict[str, Any] | None = None,
     history: list[dict[str, str]] | None = None,
+    *,
+    precomputed_what_if: dict[str, Any] | None = None,
+    api_key: str | None = None,
+    model: str | None = None,
+    referer: str | None = None,
 ) -> tuple[str, dict[str, Any] | None, str, str | None, str | None]:
-    detected_move = candidate_move or detect_candidate_move_in_question(fen, question)
     what_if_data: dict[str, Any] | None = None
-
-    if detected_move:
-        res = analyzer.evaluate_what_if(fen, detected_move)
-        if res.get("legal"):
-            what_if_data = res
+    if precomputed_what_if is not None and precomputed_what_if.get("legal"):
+        what_if_data = precomputed_what_if
 
     best_move_details = _compute_best_move_details(move_context)
     context_payload = {
@@ -478,6 +506,9 @@ async def ask_coach(
 
     content, used_model, notice = await call_openrouter(
         messages,
+        model=model,
+        api_key=api_key,
+        referer=referer,
         max_tokens=4096,
     )
     if content:

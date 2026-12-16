@@ -5,8 +5,9 @@ import json
 import chess
 import httpx
 
-from backend.coach import ask_coach, explain_move
+from backend.coach import ask_coach, detect_candidate_move_in_question, explain_move
 from backend.config import settings
+from backend.engine import build_what_if_from_evals
 from backend.models import MoveAnalysis
 
 
@@ -146,10 +147,19 @@ def test_explain_move_handles_429_rate_limit(monkeypatch):
 
 def test_ask_coach_runs_what_if_for_mentioned_move(monkeypatch):
     monkeypatch.setattr(settings, "openrouter_api_key", "")
+    detected = detect_candidate_move_in_question(chess.STARTING_FEN, "What if I played d4 here?")
+    assert detected == "d4"
+    pre_wi = build_what_if_from_evals(
+        chess.STARTING_FEN,
+        detected,
+        multi_before=[{"cp": 25, "mate": None, "pv": ["d2d4", "d7d5"]}],
+        post_after={"cp": 25, "mate": None, "pv": ["d7d5"]},
+    )
     ans, what_if, mode, _, _ = asyncio.run(
         ask_coach(
             fen=chess.STARTING_FEN,
             question="What if I played d4 here?",
+            precomputed_what_if=pre_wi,
         )
     )
     assert mode == "deterministic"
