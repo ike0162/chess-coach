@@ -723,11 +723,12 @@ function renderCoPilotLesson(loading = false, errMsg = null) {
   const exp = cached?.explanation || (det ? { ...det, mode: "deterministic" } : null);
   if (!exp) return;
 
+  const hasAiKey = Boolean(session.health?.openrouter_configured || getUserSettings().openrouter_api_key);
   els.modePill.textContent =
-    loading && session.health?.openrouter_configured
-      ? "Refining with Muse Ember..."
+    loading && hasAiKey
+      ? "Refining with AI Coach..."
       : exp.mode === "llm"
-      ? exp.model || "Muse Ember 1.1"
+      ? exp.model || "AI Coach"
       : "Engine-Verified";
   els.headline.textContent = exp.headline;
   els.why.innerHTML = renderRichCoachHtml(exp.why_it_hurts);

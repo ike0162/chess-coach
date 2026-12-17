@@ -134,3 +134,48 @@ def test_extract_move_facts_produces_grounded_deterministic_output():
     det = facts["deterministic_explanation"]
     assert "why_it_hurts" in det and "learning_moment" in det
     assert facts["refutation_walkthrough"]["net_material_for_mover"] >= 2
+
+
+def test_royal_fork_on_queen_prioritized_and_walkthrough_shows_queen():
+    # Exact game position: 5. Qe3 allows 5... Nxc2+ forking king on e1, queen on e3, and rook on a1
+    board_before = chess.Board("r1b1kbnr/pppp1ppp/5q2/4p3/2BnP3/3P1Q2/PPP2PPP/RNB1K1NR w KQkq - 0 5")
+    played_move = chess.Move.from_uci("f3e3")
+    best_move = chess.Move.from_uci("f3f6")
+    ref_line = ["d4c2", "e1d1", "c2e3", "f2e3"]
+
+    board_after_ref1 = board_before.copy()
+    board_after_ref1.push(played_move)
+    board_after_ref1.push(chess.Move.from_uci("d4c2"))
+    forks = detect_forks(board_after_ref1, chess.BLACK, focus_square=chess.C2)
+    assert len(forks) == 1
+    assert forks[0]["targets"] == ["king on e1", "queen on e3", "rook on a1"]
+
+    facts = extract_move_facts(
+        board_before=board_before,
+        played_move=played_move,
+        best_move=best_move,
+        best_line_uci=["f3f6", "g8f6"],
+        refutation_line_uci=ref_line,
+        eval_before_cp=-60,
+        eval_after_cp=-620,
+        mate_before=None,
+        mate_after=None,
+        win_prob_loss=38.0,
+        classification="Blunder",
+    )
+
+    step0 = facts["refutation_walkthrough"]["steps"][0]
+    assert "king on e1" in step0
+    assert "queen on e3" in step0
+    assert "rook on a1" in step0
+    assert "winning the queen" in step0
+
+    assert "fork" in facts["played_move_issues"][0]
+    assert "queen" in facts["played_move_issues"][0]
+    assert not any("pawn on c2" in issue for issue in facts["played_move_issues"])
+
+    det = facts["deterministic_explanation"]
+    assert "fork" in det["headline"].lower()
+    assert "queen" in det["headline"].lower()
+    assert "pawn on c2" not in det["headline"].lower()
+    assert "double-attacks" in det["learning_moment"].lower()

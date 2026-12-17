@@ -28,6 +28,16 @@ def piece_label(piece: chess.Piece, square: chess.Square) -> str:
     return f"{PIECE_NAMES[piece.piece_type]} on {chess.square_name(square)}"
 
 
+def _format_list(items: list[str]) -> str:
+    if not items:
+        return ""
+    if len(items) == 1:
+        return items[0]
+    if len(items) == 2:
+        return f"{items[0]} and {items[1]}"
+    return f"{', '.join(items[:-1])}, and {items[-1]}"
+
+
 def material_score(board: chess.Board, color: chess.Color) -> int:
     total = 0
     for pt in (chess.PAWN, chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN):
@@ -184,6 +194,8 @@ def detect_forks(
                         "piece": PIECE_NAMES[target.piece_type],
                         "square": chess.square_name(target_sq),
                         "is_king": is_king,
+                        "value": PIECE_VALUES[target.piece_type],
+                        "square_idx": target_sq,
                     }
                 )
         if len(targets) >= 2:
@@ -191,11 +203,38 @@ def detect_forks(
             attacker_loss = see(board, sq)
             has_king_target = any(t["is_king"] for t in targets)
             if attacker_loss < attacker_val or has_king_target:
+                targets.sort(key=lambda t: (-t["value"], t["square_idx"]))
+                non_king_targets = [t for t in targets if not t["is_king"]]
+                if has_king_target and non_king_targets:
+                    estimated_gain = non_king_targets[0]["value"]
+                    primary_win_piece = non_king_targets[0]["piece"]
+                    primary_win_square = non_king_targets[0]["square"]
+                elif len(non_king_targets) >= 2:
+                    estimated_gain = non_king_targets[1]["value"]
+                    primary_win_piece = non_king_targets[1]["piece"]
+                    primary_win_square = non_king_targets[1]["square"]
+                elif non_king_targets:
+                    estimated_gain = non_king_targets[0]["value"]
+                    primary_win_piece = non_king_targets[0]["piece"]
+                    primary_win_square = non_king_targets[0]["square"]
+                else:
+                    estimated_gain = 0
+                    primary_win_piece = None
+                    primary_win_square = None
+
                 forks.append(
                     {
                         "forker": PIECE_NAMES[piece.piece_type],
                         "square": chess.square_name(sq),
                         "targets": [f"{t['piece']} on {t['square']}" for t in targets],
+                        "target_details": [
+                            {"piece": t["piece"], "square": t["square"], "is_king": t["is_king"], "value": t["value"]}
+                            for t in targets
+                        ],
+                        "has_king_target": has_king_target,
+                        "estimated_gain": estimated_gain,
+                        "primary_win_piece": primary_win_piece,
+                        "primary_win_square": primary_win_square,
                     }
                 )
     return forks
@@ -443,7 +482,7 @@ def annotate_line(
         board_start, not mover_color
     )
     b = board_start.copy(stack=False)
-    steps: list[str] = []
+    records: list[dict[str, Any]] = []
     san_list: list[str] = []
     ends_in_mate = False
     mate_winner: str | None = None
@@ -456,7 +495,6 @@ def annotate_line(
         if move not in b.legal_moves:
             break
 
-        side = "White" if b.turn == chess.WHITE else "Black"
         move_num = b.fullmove_number
         prefix = f"{move_num}. " if b.turn == chess.WHITE else f"{move_num}... "
         moving_piece = b.piece_at(move.from_square)
@@ -468,8 +506,39 @@ def annotate_line(
         turn_before = b.turn
         b.push(move)
 
+        is_mate = b.is_checkmate()
+        is_check = False if is_mate else b.is_check()
+        forks = detect_forks(b, turn_before, focus_square=move.to_square)
+
+        records.append(
+            {
+                "prefix": prefix,
+                "san": san,
+                "move": move,
+                "turn_before": turn_before,
+                "moving_piece": moving_piece,
+                "captured_piece": captured_piece,
+                "is_en_passant": is_en_passant,
+                "is_checkmate": is_mate,
+                "is_check": is_check,
+                "forks": forks,
+            }
+        )
+        if is_mate:
+            ends_in_mate = True
+            mate_winner = "white" if turn_before == chess.WHITE else "black"
+            break
+
+    steps: list[str] = []
+    first_move_fork_win: dict[str, Any] | None = None
+
+    for i, rec in enumerate(records):
+        move = rec["move"]
+        moving_piece = rec["moving_piece"]
+        captured_piece = rec["captured_piece"]
         details: list[str] = []
-        if is_en_passant:
+
+        if rec["is_en_passant"]:
             details.append("captures pawn en passant")
         elif captured_piece is not None:
             details.append(
@@ -483,20 +552,44 @@ def annotate_line(
         if move.promotion:
             details.append(f"promotes to {PIECE_NAMES[move.promotion]}")
 
-        if b.is_checkmate():
+        if rec["is_checkmate"]:
             details.append("delivers checkmate")
-            ends_in_mate = True
-            mate_winner = "white" if turn_before == chess.WHITE else "black"
-        elif b.is_check():
+        elif rec["is_check"]:
             details.append("gives check")
 
-        forks = detect_forks(b, turn_before, focus_square=move.to_square)
+        forks = rec["forks"]
         if forks:
-            details.append(f"forks {' and '.join(forks[0]['targets'][:2])}")
+            fork0 = forks[0]
+            forked_squares = {
+                t["square"] for t in fork0.get("target_details", []) if not t.get("is_king")
+            }
+            won_piece: str | None = None
+            won_value = 0
+            for j in (i + 2, i + 4):
+                if j >= len(records):
+                    continue
+                later = records[j]
+                if later["turn_before"] != rec["turn_before"] or later["captured_piece"] is None:
+                    continue
+                later_cap = later["captured_piece"]
+                later_val = PIECE_VALUES[later_cap.piece_type]
+                if later_val < 3:
+                    continue
+                later_to = chess.square_name(later["move"].to_square)
+                if later_to in forked_squares or later["move"].from_square == move.to_square:
+                    if later_val > won_value:
+                        won_value = later_val
+                        won_piece = PIECE_NAMES[later_cap.piece_type]
 
-        steps.append(f"{prefix}{san} ({', '.join(details)})")
-        if ends_in_mate:
-            break
+            if i == 0 and won_piece:
+                first_move_fork_win = {"piece": won_piece, "value": won_value}
+
+            fork_str = f"forks {_format_list(fork0['targets'][:3])}"
+            if won_piece:
+                fork_str += f" — winning the {won_piece}"
+            details.append(fork_str)
+
+        steps.append(f"{rec['prefix']}{rec['san']} ({', '.join(details)})")
 
     end_diff = material_score(b, mover_color) - material_score(b, not mover_color)
     net_material_for_mover = end_diff - start_diff
@@ -507,6 +600,7 @@ def annotate_line(
         "net_material_for_mover": net_material_for_mover,
         "ends_in_checkmate": ends_in_mate,
         "mate_winner": mate_winner,
+        "first_move_fork_win": first_move_fork_win,
     }
 
 
@@ -592,6 +686,11 @@ def extract_move_facts(
     refutation_walk = annotate_line(board_after_played, refutation_line_uci, max_plies=8)
     best_walk = annotate_line(board_before, best_line_uci, max_plies=8)
 
+    if opp_forks_in_refutation and refutation_walk.get("first_move_fork_win"):
+        fw = refutation_walk["first_move_fork_win"]
+        opp_forks_in_refutation[0]["won_piece"] = fw["piece"]
+        opp_forks_in_refutation[0]["won_value"] = fw["value"]
+
     # Best move tactical bonuses
     best_forks = detect_forks(board_after_best, mover, focus_square=best_move.to_square)
     best_skewers = detect_skewers(board_after_best, mover, focus_square=best_move.to_square)
@@ -600,7 +699,7 @@ def extract_move_facts(
     best_positional = compute_positional_deltas(board_before, board_after_best, mover)
 
     tags: list[str] = []
-    issues: list[str] = []
+    ranked_issues: list[tuple[int, str]] = []
 
     # Missed forced mate
     mover_had_mate = (
@@ -619,42 +718,69 @@ def extract_move_facts(
     if mover_had_mate and not mover_still_has_mate:
         mate_len = abs(mate_before)
         tags.append(f"missed_mate_in_{mate_len}")
-        issues.append(f"misses a forced checkmate in {mate_len} starting with {best_san}")
+        ranked_issues.append((1000, f"misses a forced checkmate in {mate_len} starting with {best_san}"))
 
     if opp_got_mate and mate_after is not None:
         mate_len = abs(mate_after)
         tags.append(f"allows_mate_in_{mate_len}")
-        issues.append(f"walks into a forced checkmate in {mate_len}")
-
-    for h in hanging_own[:2]:
-        tags.append(f"leaves_{h['piece']}_on_{h['square']}_hanging")
-        status = "unprotected" if h["undefended"] else "lightly defended"
-        issues.append(
-            f"leaves your {h['piece']} on {h['square']} {status} (losing about {h['see_loss']} point(s) of material)"
-        )
+        ranked_issues.append((1000, f"walks into a forced checkmate in {mate_len}"))
 
     for f in opp_forks_in_refutation:
         tags.append("allows_fork")
-        issues.append(f"allows a {f['forker']} fork on {f['square']} hitting {' and '.join(f['targets'])}")
+        fork_val = f.get("won_value") or f.get("estimated_gain") or 3
+        targets_str = _format_list(f["targets"][:3])
+        if f.get("won_piece"):
+            issue_text = (
+                f"allows a {f['forker']} fork on {f['square']} hitting {targets_str}, winning your {f['won_piece']}"
+            )
+        else:
+            issue_text = f"allows a {f['forker']} fork on {f['square']} hitting {targets_str}"
+        ranked_issues.append((100 + fork_val * 10, issue_text))
 
     for s in opp_skewers_in_refutation:
         tags.append("allows_skewer")
-        issues.append(f"allows a {s['skewerer']} skewer on {s['square']} against {s['front']} and {s['back']}")
+        back_piece_name = s["back"].split(" on ")[0]
+        back_val = next((v for k, v in PIECE_NAMES.items() if v == back_piece_name), None)
+        skewer_val = PIECE_VALUES[back_val] if back_val is not None else 4
+        ranked_issues.append(
+            (100 + skewer_val * 10, f"allows a {s['skewerer']} skewer on {s['square']} against {s['front']} and {s['back']}")
+        )
 
     for d in opp_discoveries_in_refutation:
         tags.append("allows_discovered_attack")
         kind = "discovered check" if d["is_check"] else "discovered attack"
-        issues.append(f"allows a {kind} from the {d['slider']} onto the {d['target']}")
+        prio = 160 if d["is_check"] else 120
+        ranked_issues.append((prio, f"allows a {kind} from the {d['slider']} onto the {d['target']}"))
+
+    for h in hanging_own[:2]:
+        if h["piece"] == "pawn" and any(
+            f["square"] == h["square"] and (f.get("won_value") or f.get("estimated_gain") or 0) >= 3
+            for f in opp_forks_in_refutation
+        ):
+            continue
+        tags.append(f"leaves_{h['piece']}_on_{h['square']}_hanging")
+        status = "unprotected" if h["undefended"] else "lightly defended"
+        ranked_issues.append(
+            (
+                50 + h["see_loss"] * 10,
+                f"leaves your {h['piece']} on {h['square']} {status} (losing about {h['see_loss']} point(s) of material)",
+            )
+        )
 
     for p in pins_on_own[:2]:
         tags.append(f"pinned_{p['pinned_piece']}_on_{p['pinned_square']}")
-        issues.append(
-            f"leaves the {p['pinned_piece']} on {p['pinned_square']} pinned to the king by the {p['pinner_piece']} on {p['pinner_square']}"
+        ranked_issues.append(
+            (
+                75,
+                f"leaves the {p['pinned_piece']} on {p['pinned_square']} pinned to the king by the {p['pinner_piece']} on {p['pinner_square']}",
+            )
         )
 
     if back_rank_own is not None and (opp_got_mate or win_prob_loss >= 10.0):
         tags.append("back_rank_vulnerability")
-        issues.append(f"leaves the king on {back_rank_own['king_square']} vulnerable on the back rank")
+        ranked_issues.append(
+            (85, f"leaves the king on {back_rank_own['king_square']} vulnerable on the back rank")
+        )
 
     # Check missed free capture that was available before the move
     if best_move != played_move and hanging_opp_before:
@@ -663,9 +789,15 @@ def extract_move_facts(
             h["square"] == chess.square_name(best_move.to_square) for h in hanging_opp_before
         ):
             tags.append(f"missed_capturing_{PIECE_NAMES[best_cap.piece_type]}")
-            issues.append(
-                f"misses capturing the vulnerable {PIECE_NAMES[best_cap.piece_type]} on {chess.square_name(best_move.to_square)} with {best_san}"
+            ranked_issues.append(
+                (
+                    50 + PIECE_VALUES[best_cap.piece_type] * 10,
+                    f"misses capturing the vulnerable {PIECE_NAMES[best_cap.piece_type]} on {chess.square_name(best_move.to_square)} with {best_san}",
+                )
             )
+
+    ranked_issues.sort(key=lambda item: -item[0])
+    issues = [text for _, text in ranked_issues]
 
     # If opponent had hanging piece after played move (i.e. didn't lose material directly, maybe missed better move)
     if not issues and refutation_walk["net_material_for_mover"] > 0:
@@ -680,7 +812,7 @@ def extract_move_facts(
     # Best move reasons
     best_reasons: list[str] = []
     if best_forks:
-        best_reasons.append(f"creates a fork attacking {' and '.join(best_forks[0]['targets'])}")
+        best_reasons.append(f"creates a fork attacking {_format_list(best_forks[0]['targets'][:3])}")
     if best_skewers:
         best_reasons.append(f"sets up a skewer hitting {best_skewers[0]['front']} and {best_skewers[0]['back']}")
     if best_discoveries:
@@ -727,6 +859,7 @@ def extract_move_facts(
         "hanging_own_pieces": hanging_own,
         "hanging_opponent_pieces_after": hanging_opp_after,
         "pins_on_own": pins_on_own,
+        "opp_forks_in_refutation": opp_forks_in_refutation,
         "refutation_walkthrough": refutation_walk,
         "best_move_walkthrough": best_walk,
         "best_move_reasons": best_reasons,
@@ -774,10 +907,18 @@ def build_deterministic_explanation(facts: dict[str, Any]) -> dict[str, str]:
         }
 
     # Mistake / Blunder / Inaccuracy / Missed Win
+    opp_forks = facts.get("opp_forks_in_refutation") or []
     if issues:
-        headline = f"{played_san} {issues[0]}"
-        if len(headline) > 78:
-            headline = f"{cls}: {played_san} loses the advantage"
+        if opp_forks and "allows a " in issues[0] and "fork" in issues[0]:
+            f0 = opp_forks[0]
+            if f0.get("won_piece"):
+                headline = f"{played_san} allows a {f0['forker']} fork winning your {f0['won_piece']}"
+            else:
+                headline = f"{played_san} allows a {f0['forker']} fork on {f0['square']}"
+        else:
+            headline = f"{played_san} {issues[0]}"
+            if len(headline) > 96:
+                headline = f"{cls}: {played_san} loses the advantage"
         why = f"{facts['move_description']}, which " + "; ".join(issues[:2]) + "."
     else:
         headline = f"{cls}: {played_san} misses a stronger option ({best_san})"
@@ -807,10 +948,12 @@ def build_deterministic_explanation(facts: dict[str, Any]) -> dict[str, str]:
         instead += f" (Another practical option is {human_alt['move_san']}.)"
 
     tags = facts.get("summary_tags") or []
-    if any("hanging" in t for t in tags):
-        lesson = "Before moving, scan your pieces and make sure none are left unprotected."
-    elif "allows_fork" in tags or "allows_skewer" in tags or "allows_discovered_attack" in tags:
+    tactical_tag = "allows_fork" in tags or "allows_skewer" in tags or "allows_discovered_attack" in tags
+    leads_with_tactic = bool(issues and issues[0].startswith("allows a "))
+    if tactical_tag and (leads_with_tactic or not any("hanging" in t for t in tags)):
         lesson = "Always check your opponent's checks, captures, and double-attacks before moving."
+    elif any("hanging" in t for t in tags):
+        lesson = "Before moving, scan your pieces and make sure none are left unprotected."
     elif any("missed_mate" in t for t in tags):
         lesson = "When the enemy king is exposed, look for checks and checkmate patterns first."
     elif any("back_rank" in t for t in tags):

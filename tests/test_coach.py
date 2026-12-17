@@ -234,3 +234,87 @@ def test_prompts_enforce_beginner_friendly_language_and_spacing():
     assert "5. Qh5+" in COACH_SYSTEM_PROMPT
     assert "5. Qh5+" in QA_SYSTEM_PROMPT
     assert "VERIFIED_POSITION_CONTEXT" in QA_SYSTEM_PROMPT
+
+
+def test_explain_move_404_on_free_model_retries_openrouter_free(monkeypatch):
+    monkeypatch.setattr(settings, "openrouter_api_key", "sk-or-test-key")
+    monkeypatch.setattr(settings, "openrouter_model", "google/some-retired-model:free")
+
+    requested_models = []
+
+    class FakeResp:
+        def __init__(self, status_code, body):
+            self.status_code = status_code
+            self._body = body
+
+        def json(self):
+            return self._body
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            requested_models.append(json["model"])
+            if len(requested_models) == 1:
+                return FakeResp(404, {"error": {"message": "No endpoints found for model"}})
+            return FakeResp(
+                200,
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": (
+                                    '{"headline": "Ng5 allows d5", '
+                                    '"why_it_hurts": "Ng5 moves twice before developing.", '
+                                    '"what_it_leads_to": "Black strikes with 4... d5.", '
+                                    '"what_to_play_instead": "Play 4. d3 instead.", '
+                                    '"learning_moment": "Develop before attacking."}'
+                                )
+                            }
+                        }
+                    ]
+                },
+            )
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    exp = asyncio.run(explain_move(_sample_move()))
+    assert requested_models == ["google/some-retired-model:free", "openrouter/free"]
+    assert exp.mode == "llm"
+    assert exp.model == "openrouter/free"
+
+
+def test_explain_move_404_surfaces_data_policy_detail(monkeypatch):
+    monkeypatch.setattr(settings, "openrouter_api_key", "sk-or-test-key")
+    monkeypatch.setattr(settings, "openrouter_model", "openrouter/free")
+
+    class Fake404:
+        status_code = 404
+
+        def json(self):
+            return {"error": {"message": "No endpoints found matching your data policy (Free model publication)"}}
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, *args, **kwargs):
+            return Fake404()
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    exp = asyncio.run(explain_move(_sample_move()))
+    assert exp.mode == "deterministic"
+    assert "data policy" in (exp.notice or "").lower()
+    assert "openrouter.ai/settings/privacy" in (exp.notice or "")

@@ -8,7 +8,7 @@ import chess
 import httpx
 
 from backend.chess_facts import PIECE_NAMES, compute_positional_deltas
-from backend.config import settings
+from backend.config import DEFAULT_OPENROUTER_MODEL, RETIRED_FREE_MODELS, settings
 from backend.models import CoachExplanation, GameReview, GameSummary, MoveAnalysis
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -72,6 +72,23 @@ def _is_reasoning_model(model_id: str) -> bool:
     return "muse" in lower or "ember" in lower
 
 
+def _extract_openrouter_error(resp: httpx.Response) -> str:
+    try:
+        data = resp.json()
+    except Exception:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    err = data.get("error")
+    if isinstance(err, dict):
+        msg = str(err.get("message") or "").strip()
+    elif isinstance(err, str):
+        msg = err.strip()
+    else:
+        msg = ""
+    return msg[:180]
+
+
 async def call_openrouter(
     messages: list[dict[str, str]],
     model: str | None = None,
@@ -86,6 +103,7 @@ async def call_openrouter(
         return None, None, "Add an OpenRouter API key in Settings to enable AI coaching."
 
     used_model = (model or "").strip() or settings.openrouter_model
+
     headers = {
         "Authorization": f"Bearer {effective_key}",
         "Content-Type": "application/json",
@@ -108,6 +126,17 @@ async def call_openrouter(
             if resp.status_code == 400 and "reasoning" in payload:
                 retry_payload = {k: v for k, v in payload.items() if k != "reasoning"}
                 resp = await client.post(OPENROUTER_URL, headers=headers, json=retry_payload)
+            if (
+                resp.status_code == 404
+                and used_model != DEFAULT_OPENROUTER_MODEL
+                and (used_model.endswith(":free") or used_model in RETIRED_FREE_MODELS)
+            ):
+                used_model = DEFAULT_OPENROUTER_MODEL
+                fallback_payload = {
+                    k: v for k, v in payload.items() if k != "reasoning"
+                }
+                fallback_payload["model"] = used_model
+                resp = await client.post(OPENROUTER_URL, headers=headers, json=fallback_payload)
 
         if resp.status_code == 429:
             return (
@@ -121,11 +150,27 @@ async def call_openrouter(
                 used_model,
                 "OpenRouter rejected the API key (401). Check your key in Settings. Showing engine-verified explanation.",
             )
-        if resp.status_code >= 400:
+        if resp.status_code == 404:
+            detail = _extract_openrouter_error(resp)
+            if "data policy" in detail.lower() or "privacy" in detail.lower():
+                return (
+                    None,
+                    used_model,
+                    f"OpenRouter returned HTTP 404 ({detail}). Allow free-model endpoints in openrouter.ai/settings/privacy or switch models in Settings. Showing engine-verified explanation.",
+                )
+            suffix = f" ({detail})" if detail else ""
             return (
                 None,
                 used_model,
-                f"OpenRouter returned HTTP {resp.status_code}. Showing engine-verified explanation.",
+                f"OpenRouter returned HTTP 404 for '{used_model}'{suffix}. Try switching models in Settings. Showing engine-verified explanation.",
+            )
+        if resp.status_code >= 400:
+            detail = _extract_openrouter_error(resp)
+            suffix = f" ({detail})" if detail else ""
+            return (
+                None,
+                used_model,
+                f"OpenRouter returned HTTP {resp.status_code} for '{used_model}'{suffix}. Showing engine-verified explanation.",
             )
 
         data = resp.json()
@@ -178,6 +223,7 @@ def _build_verified_move_context(move: MoveAnalysis, headers: dict[str, str] | N
             "positional_notes": move.facts.get("positional_notes"),
             "hanging_own_pieces": move.facts.get("hanging_own_pieces"),
             "pins_on_own": move.facts.get("pins_on_own"),
+            "opp_forks_in_refutation": move.facts.get("opp_forks_in_refutation"),
             "refutation_walkthrough": move.facts.get("refutation_walkthrough"),
             "best_move_walkthrough": move.facts.get("best_move_walkthrough"),
             "best_move_reasons": move.facts.get("best_move_reasons"),

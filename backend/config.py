@@ -9,30 +9,36 @@ ENV_PATH = BASE_DIR / ".env"
 
 load_dotenv(ENV_PATH, override=False)
 
+DEFAULT_OPENROUTER_MODEL = "openrouter/free"
+RETIRED_FREE_MODELS = {
+    "meta/muse-ember-1.1:free",
+    "deepseek/deepseek-chat-v3-0324:free",
+}
+
 PRESET_MODELS = [
     {
-        "id": "meta/muse-ember-1.1:free",
-        "label": "Meta Muse Ember 1.1 (Free)",
+        "id": "openrouter/free",
+        "label": "OpenRouter Free (Auto)",
     },
     {
-        "id": "meta/muse-ember",
-        "label": "Meta Muse Ember (Standard)",
+        "id": "google/gemma-4-31b-it:free",
+        "label": "Gemma 4 31B (Free)",
     },
     {
-        "id": "google/gemini-2.5-flash",
-        "label": "Gemini 2.5 Flash",
+        "id": "meta/muse-ember-1.1",
+        "label": "Meta Muse Ember 1.1",
+    },
+    {
+        "id": "google/gemini-3.5-flash",
+        "label": "Gemini 3.5 Flash",
     },
     {
         "id": "openai/gpt-4o-mini",
         "label": "GPT-4o mini",
     },
     {
-        "id": "anthropic/claude-3.5-sonnet",
-        "label": "Claude 3.5 Sonnet",
-    },
-    {
-        "id": "deepseek/deepseek-chat-v3-0324:free",
-        "label": "DeepSeek V3 (Free)",
+        "id": "anthropic/claude-sonnet-4.6",
+        "label": "Claude Sonnet 4.6",
     },
 ]
 
@@ -40,10 +46,10 @@ PRESET_MODELS = [
 class Settings:
     def __init__(self) -> None:
         self.openrouter_api_key: str = os.getenv("OPENROUTER_API_KEY", "").strip()
-        self.openrouter_model: str = (
-            os.getenv("OPENROUTER_MODEL", "meta/muse-ember-1.1:free").strip()
-            or "meta/muse-ember-1.1:free"
-        )
+        raw_model = os.getenv("OPENROUTER_MODEL", DEFAULT_OPENROUTER_MODEL).strip()
+        if not raw_model or raw_model in RETIRED_FREE_MODELS:
+            raw_model = DEFAULT_OPENROUTER_MODEL
+        self.openrouter_model: str = raw_model
         try:
             self.stockfish_depth: int = max(8, min(24, int(os.getenv("STOCKFISH_DEPTH", "16"))))
         except ValueError:

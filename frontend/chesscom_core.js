@@ -25,9 +25,14 @@ import {
 } from "/static/sounds.js?v=3";
 
 const USER_SETTINGS_KEY = "cc_user_settings_v1";
+const DEFAULT_OPENROUTER_MODEL = "openrouter/free";
+const RETIRED_FREE_MODELS = new Set([
+  "meta/muse-ember-1.1:free",
+  "deepseek/deepseek-chat-v3-0324:free",
+]);
 const DEFAULT_USER_SETTINGS = {
   openrouter_api_key: "",
-  openrouter_model: "meta/muse-ember-1.1:free",
+  openrouter_model: DEFAULT_OPENROUTER_MODEL,
   stockfish_depth: 16,
   wasm_workers: "auto",
 };
@@ -37,7 +42,12 @@ export function getUserSettings() {
     const raw = localStorage.getItem(USER_SETTINGS_KEY);
     if (!raw) return { ...DEFAULT_USER_SETTINGS };
     const parsed = JSON.parse(raw);
-    return { ...DEFAULT_USER_SETTINGS, ...(parsed || {}) };
+    const merged = { ...DEFAULT_USER_SETTINGS, ...(parsed || {}) };
+    if (RETIRED_FREE_MODELS.has((merged.openrouter_model || "").trim())) {
+      merged.openrouter_model = DEFAULT_OPENROUTER_MODEL;
+      localStorage.setItem(USER_SETTINGS_KEY, JSON.stringify(merged));
+    }
+    return merged;
   } catch (_) {
     return { ...DEFAULT_USER_SETTINGS };
   }
@@ -664,7 +674,7 @@ export class ChesscomSession {
 
   getEffectiveModel() {
     const us = getUserSettings();
-    return (us.openrouter_model || "").trim() || this.health?.openrouter_model || "meta/muse-ember-1.1:free";
+    return (us.openrouter_model || "").trim() || this.health?.openrouter_model || DEFAULT_OPENROUTER_MODEL;
   }
 
   goHome() {
@@ -2170,7 +2180,7 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
   const settingDepthVal = document.getElementById("setting-depth-val");
 
   async function openSettingsModal() {
-    let s = { openrouter_configured: false, openrouter_model: "meta/muse-ember-1.1:free", stockfish_depth: 16, preset_models: [] };
+    let s = { openrouter_configured: false, openrouter_model: DEFAULT_OPENROUTER_MODEL, stockfish_depth: 16, preset_models: [] };
     try {
       s = await apiJson("/api/settings");
     } catch (_) {
@@ -2191,7 +2201,7 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
       }
     }
 
-    const activeModel = (us.openrouter_model || "").trim() || s.openrouter_model || "meta/muse-ember-1.1:free";
+    const activeModel = (us.openrouter_model || "").trim() || s.openrouter_model || DEFAULT_OPENROUTER_MODEL;
     if (settingModelSelect) {
       const optionValues = Array.from(settingModelSelect.options).map((o) => o.value).filter((v) => v !== "custom");
       if (optionValues.includes(activeModel)) {
@@ -2238,7 +2248,7 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
 
     saveUserSettings({
       openrouter_api_key: (settingApiKey?.value || "").trim(),
-      openrouter_model: model || "meta/muse-ember-1.1:free",
+      openrouter_model: model || DEFAULT_OPENROUTER_MODEL,
       stockfish_depth: Number(settingDepth?.value || 16),
       wasm_workers: settingWasmWorkers?.value || "auto",
     });
