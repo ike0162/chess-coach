@@ -1588,3 +1588,334 @@ body.ccr-body {
     height: 520px;
   }
 }
+
+/* Position / Screenshot Mode */
+.ccr-pos-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ccr-pos-status-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--ccr-inset);
+  border: 1px solid var(--ccr-border);
+  border-radius: 10px;
+}
+
+.ccr-pos-source {
+  font-weight: 800;
+  font-size: 0.88rem;
+}
+
+.ccr-pos-sub {
+  font-size: 0.74rem;
+  color: var(--ccr-muted);
+}
+
+.ccr-pos-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 0.77rem;
+  line-height: 1.35;
+}
+
+.ccr-pos-alert.warn {
+  background: rgba(247, 198, 49, 0.12);
+  border: 1px solid rgba(247, 198, 49, 0.42);
+  color: #fde68a;
+}
+
+.ccr-pos-alert.danger {
+  background: rgba(202, 52, 49, 0.16);
+  border: 1px solid rgba(202, 52, 49, 0.5);
+  color: #fca5a5;
+}
+
+.ccr-pos-turn-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.ccr-pos-turn-btn {
+  border: 1px solid var(--ccr-border);
+  background: var(--ccr-inset);
+  color: var(--ccr-muted);
+  border-radius: 8px;
+  padding: 7px 8px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.ccr-pos-turn-btn.active {
+  background: rgba(129, 182, 76, 0.18);
+  border-color: var(--ccr-green);
+  color: var(--ccr-text);
+}
+
+.ccr-pos-actions-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.ccr-pos-editor {
+  background: var(--ccr-inset);
+  border: 1px solid rgba(92, 139, 176, 0.45);
+  border-radius: 9px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ccr-pos-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.74rem;
+  color: #bfdbfe;
+}
+
+.ccr-edit-palette-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.ccr-edit-piece-btn {
+  width: 38px;
+  height: 38px;
+  padding: 4px;
+  border-radius: 7px;
+  border: 1px solid var(--ccr-border);
+  background: var(--ccr-card);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.ccr-edit-piece-btn svg {
+  width: 100%;
+  height: 100%;
+}
+
+.ccr-edit-piece-btn:hover {
+  border-color: var(--ccr-border-strong);
+  background: #33302b;
+}
+
+.ccr-edit-piece-btn.active {
+  border-color: var(--ccr-green);
+  background: rgba(129, 182, 76, 0.22);
+  box-shadow: 0 0 0 1px var(--ccr-green);
+}
+
+.ccr-edit-piece-btn.eraser {
+  font-weight: 800;
+  font-size: 0.9rem;
+  color: #fca5a5;
+}
+
+.edit-mode-board .square {
+  cursor: pointer;
+}
+
+.edit-mode-board .square:hover {
+  box-shadow: inset 0 0 0 3px rgba(129, 182, 76, 0.78);
+}
+
+.ccr-pos-lines-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.76rem;
+  font-weight: 800;
+}
+
+.ccr-pos-fen-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ccr-pos-fen-box label {
+  font-size: 0.7rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ccr-muted);
+}
+
+.ccr-pos-fen-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ccr-pos-fen-row input {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.74rem;
+}
+
+/* Scan Board Modal, Global Drop Overlay, and Toast */
+.scan-dropzone {
+  border: 2px dashed rgba(129, 182, 76, 0.55);
+  background: var(--ccr-inset);
+  border-radius: 10px;
+  padding: 22px 16px;
+  text-align: center;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.scan-dropzone:hover,
+.scan-dropzone.drag-hover {
+  border-color: var(--ccr-green);
+  background: rgba(129, 182, 76, 0.1);
+}
+
+.scan-dropzone-icon {
+  font-size: 1.8rem;
+}
+
+.scan-dropzone-title {
+  font-size: 0.9rem;
+}
+
+.scan-preview-wrap {
+  margin-top: 10px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--ccr-border);
+  background: #141311;
+  max-height: 210px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.scan-preview-wrap img {
+  max-width: 100%;
+  max-height: 210px;
+  object-fit: contain;
+}
+
+.scan-status {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  font-size: 0.8rem;
+}
+
+.scan-status.info {
+  background: rgba(92, 139, 176, 0.16);
+  border: 1px solid rgba(92, 139, 176, 0.45);
+  color: #bfdbfe;
+}
+
+.scan-status.error {
+  background: rgba(202, 52, 49, 0.16);
+  border: 1px solid rgba(202, 52, 49, 0.45);
+  color: #fca5a5;
+}
+
+.scan-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 10px;
+  font-size: 0.74rem;
+  color: var(--ccr-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.scan-divider::before,
+.scan-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--ccr-border);
+}
+
+.scan-fen-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.scan-fen-row input {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+}
+
+.scan-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(18, 17, 15, 0.82);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  pointer-events: none;
+}
+
+.scan-drop-overlay-card {
+  width: min(440px, 92vw);
+  padding: 34px 24px;
+  border-radius: 14px;
+  border: 2px dashed var(--ccr-green);
+  background: var(--ccr-card);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+}
+
+.scan-toast {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1300;
+  background: var(--ccr-inset);
+  color: var(--ccr-text);
+  border: 1px solid var(--ccr-green);
+  border-radius: 999px;
+  padding: 8px 18px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}

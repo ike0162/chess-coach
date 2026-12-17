@@ -1,5 +1,12 @@
-import { ChessBoardView } from "/static/board.js?v=3";
+import { ChessBoardView, parseFenBoard } from "/static/board.js?v=4";
 import { browserEngine } from "/static/browser_engine.js?v=2";
+import { PIECE_SVGS } from "/static/pieces.js?v=3";
+import {
+  rotateFen180,
+  setFenSquare,
+  setFenTurn,
+  validatePlayableFen,
+} from "/static/fen_scanner.js?v=1";
 import {
   BOT_TIERS,
   CLS_META,
@@ -25,7 +32,7 @@ import {
   renderClsBadgeHtml,
   renderRichCoachHtml,
   toFigurineHtml,
-} from "/static/chesscom_core.js?v=11";
+} from "/static/chesscom_core.js?v=12";
 
 export {
   BOT_TIERS,
@@ -74,9 +81,11 @@ export class ReviewController {
     this._initialViewParam = params.get("view");
     this._initialLoadPending = true;
 
-    this.viewPhase = "empty"; // "empty" | "summary" | "review"
+    this.viewPhase = "empty"; // "empty" | "summary" | "review" | "position"
     this.explainingActive = false;
     this.practiceSetupOpen = false;
+    this.editBoardActive = false;
+    this.editBrush = "P";
     this.selectedPracticeTier = BOT_TIERS[3]; // Club (1000)
     this.selectedPracticeSide = "white";
     this.activeFilterCls = "ALL";
@@ -98,7 +107,11 @@ export class ReviewController {
       onSquareMove: (uci) => this.session.handleBoardMove(uci),
       onAnnotationsChange: (hasAny) => {
         this.els.btnClearDraw?.classList.toggle("hidden", !hasAny);
+        if (this.viewPhase === "position") {
+          this.onRender("annotations", this);
+        }
       },
+      onSquareEdit: (sq) => this.handleSquareEdit(sq),
     });
 
     this.modals = bindSharedModals(this.session, {
@@ -184,14 +197,29 @@ export class ReviewController {
     if (kind === "empty") {
       this.viewPhase = "empty";
       this.explainingActive = false;
+      this.editBoardActive = false;
+      this.boardView.setEditMode(false);
       this.renderAiKeyState();
       this.renderBoardAndPlayers();
       this.onRender("empty", this);
       return;
     }
+    if (kind === "position") {
+      this.viewPhase = "position";
+      this.explainingActive = false;
+      this.practiceSetupOpen = false;
+      this.sandboxExplainState = null;
+      this.renderAiKeyState();
+      this.syncUrlState();
+      this.renderBoardAndPlayers();
+      this.onRender("position", this);
+      return;
+    }
     if (kind === "review") {
       this.explainingActive = false;
       this.practiceSetupOpen = false;
+      this.editBoardActive = false;
+      this.boardView.setEditMode(false);
       this.activeFilterCls = "ALL";
       this.sandboxExplainState = null;
       const shouldKeepReview = this._initialLoadPending && this._initialViewParam === "review";
@@ -225,6 +253,10 @@ export class ReviewController {
       if (kind === "ply" || kind === "variation" || kind === "retry") {
         this.practiceSetupOpen = false;
       }
+      if ((kind === "sandbox" || kind === "practice") && this.editBoardActive) {
+        this.editBoardActive = false;
+        this.boardView.setEditMode(false);
+      }
       this.syncUrlState();
       this.renderBoardAndPlayers();
       this.onRender(kind, this, payload);
@@ -239,6 +271,9 @@ export class ReviewController {
     if (kind === "lines" || kind === "lines_loading" || kind === "lines_error") {
       this.latestLinesKind = kind;
       this.latestLinesPayload = payload;
+      if (this.viewPhase === "position" && kind === "lines") {
+        this.renderBoardAndPlayers();
+      }
       this.onRender(kind, this, payload);
       return;
     }
@@ -425,12 +460,73 @@ export class ReviewController {
     this.renderBoardAndPlayers();
   }
 
+  loadScannedPosition(scanResult) {
+    this.editBoardActive = false;
+    this.boardView.setEditMode(false);
+    this.session.loadFenPosition(scanResult.fen, {
+      source: "scan",
+      reliable: Boolean(scanResult.reliable),
+      orientation: scanResult.orientation || "white",
+      lowConfidenceSquares: scanResult.lowConfidenceSquares || [],
+    });
+  }
+
+  loadFenString(rawFen) {
+    this.editBoardActive = false;
+    this.boardView.setEditMode(false);
+    this.session.loadFenPosition(rawFen, { source: "fen" });
+  }
+
+  toggleEditBoard(force = null) {
+    if (!this.session.position || this.session.review) return;
+    const next = force === null ? !this.editBoardActive : Boolean(force);
+    this.editBoardActive = next;
+    if (next && this.session.sandbox) {
+      this.session.exitSandbox();
+    }
+    this.boardView.setEditMode(next);
+    this.onRender("position_edit", this);
+  }
+
+  setEditBrush(pieceCharOrNull) {
+    this.editBrush = pieceCharOrNull || null;
+    this.onRender("position_edit", this);
+  }
+
+  handleSquareEdit(sqName) {
+    if (!this.editBoardActive || !this.session.position) return;
+    const files = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    const col = files.indexOf(sqName[0]);
+    const row = 8 - Number(sqName[1]);
+    const { grid } = parseFenBoard(this.session.position.fen);
+    const currentPiece = grid[row]?.[col] || null;
+    const nextPiece = this.editBrush && currentPiece === this.editBrush ? null : this.editBrush;
+    const nextFen = setFenSquare(this.session.position.fen, sqName, nextPiece);
+    this.session.updatePositionFen(nextFen, { clearLowConfidence: true });
+  }
+
+  setPositionTurn(turn) {
+    const curFen = this.session.position?.fen || this.session.getCurrentFen();
+    const nextFen = setFenTurn(curFen, turn);
+    this.session.updatePositionFen(nextFen);
+  }
+
+  rotatePositionBoard() {
+    if (!this.session.position) return;
+    const rotatedFen = rotateFen180(this.session.position.fen);
+    this.session.flipped = !this.session.flipped;
+    this.session.updatePositionFen(rotatedFen, { clearLowConfidence: true });
+  }
+
   toggleDrawMode(force = null) {
     const next = force === null ? !this.boardView.drawMode : Boolean(force);
     this.boardView.setDrawMode(next);
     if (this.els.btnDrawMode) {
       this.els.btnDrawMode.classList.toggle("btn-draw-active", next);
       this.els.btnDrawMode.textContent = next ? "Drawing (D)" : "Draw (D)";
+    }
+    if (this.viewPhase === "position") {
+      this.onRender("draw_mode", this);
     }
   }
 
@@ -502,12 +598,21 @@ export class ReviewController {
 
     let wp = 50;
     let scoreText = "0.0";
-    if (this.session.sandbox && this.session.sandbox.nodes.length > 0) {
+    const posEval =
+      !this.session.review && this.session.position
+        ? this.session.posEvalCache.get(spec.fen) || this.session.position.evalData
+        : null;
+    if (
+      this.session.sandbox &&
+      this.session.sandbox.nodes.length > 0 &&
+      this.session.sandbox.nodes[this.session.sandbox.nodes.length - 1].evalData
+    ) {
       const last = this.session.sandbox.nodes[this.session.sandbox.nodes.length - 1];
-      if (last.evalData) {
-        wp = last.evalData.win_prob_white;
-        scoreText = formatEvalText(last.evalData.eval_cp, last.evalData.mate);
-      }
+      wp = last.evalData.win_prob_white;
+      scoreText = formatEvalText(last.evalData.eval_cp, last.evalData.mate);
+    } else if (posEval) {
+      wp = posEval.win_prob_white;
+      scoreText = formatEvalText(posEval.eval_cp, posEval.mate);
     } else if (this.session.variation && this.session.variation.kind === "best") {
       const rm = this.session.variation.moveRef;
       wp = rm.win_prob_before;
@@ -611,6 +716,9 @@ export function renderEmptyStarter(container, controller) {
         <button type="button" class="ccr-btn-soft" data-starter-action="opera">
           Analyze Opera Game (Morphy 1858)
         </button>
+        <button type="button" class="ccr-btn-soft" data-starter-action="scan">
+          📷 Scan Board Screenshot / Paste FEN (Ctrl+V)
+        </button>
         <button type="button" class="ccr-btn-soft" data-starter-action="pgn">
           Paste Custom PGN
         </button>
@@ -647,9 +755,230 @@ export function renderEmptyStarter(container, controller) {
       .analyzePgn(SAMPLE_GAMES.opera.pgn, SAMPLE_GAMES.opera.username)
       .catch((e) => alert(e.message));
   });
+  container.querySelector('[data-starter-action="scan"]')?.addEventListener("click", () => {
+    document.getElementById("open-scan-btn")?.click();
+  });
   container.querySelector('[data-starter-action="pgn"]')?.addEventListener("click", () => {
     document.getElementById("open-pgn-btn")?.click();
   });
+}
+
+const EDIT_PALETTE_WHITE = ["K", "Q", "R", "B", "N", "P"];
+const EDIT_PALETTE_BLACK = ["k", "q", "r", "b", "n", "p"];
+
+export function renderPositionView(container, controller) {
+  if (!container) return;
+  const session = controller.session;
+  const pos = session.position;
+  if (!pos) return;
+
+  const activeFen = session.getCurrentFen();
+  const turn = activeFen.split(" ")[1] === "b" ? "black" : "white";
+  const validity = validatePlayableFen(activeFen);
+  const posEval = session.posEvalCache.get(activeFen) || (!session.sandbox && pos.evalData) || null;
+  const evalText = posEval
+    ? formatEvalText(posEval.eval_cp, posEval.mate)
+    : controller.latestLinesKind === "lines_loading"
+      ? "..."
+      : "0.0";
+  const isDarkEval = posEval ? (posEval.eval_cp ?? 0) < 0 : false;
+  const sourceLabel =
+    pos.source === "scan"
+      ? "Scanned Screenshot"
+      : pos.source === "url"
+        ? "Shared Position"
+        : "FEN Position";
+
+  let alertHtml = "";
+  if (!validity.ok) {
+    alertHtml = `
+      <div class="ccr-pos-alert danger">
+        <span><strong>Needs a quick fix:</strong> ${escapeHtml(validity.reason)}</span>
+        ${
+          !controller.editBoardActive
+            ? `<button type="button" class="cc-btn cc-btn-xs" data-pos-act="edit">Edit Pieces</button>`
+            : ""
+        }
+      </div>
+    `;
+  } else if (pos.source === "scan" && !pos.reliable && !controller.editBoardActive) {
+    const sqNote =
+      pos.lowConfidenceSquares?.length > 0
+        ? ` Highlighted ${pos.lowConfidenceSquares.length} uncertain square${pos.lowConfidenceSquares.length === 1 ? "" : "s"} in amber.`
+        : "";
+    alertHtml = `
+      <div class="ccr-pos-alert warn">
+        <span><strong>Double-check board:</strong> Some squares were hard to read.${escapeHtml(sqNote)}</span>
+        <button type="button" class="cc-btn cc-btn-xs" data-pos-act="edit">Edit Pieces</button>
+      </div>
+    `;
+  }
+
+  let editorHtml = "";
+  if (controller.editBoardActive) {
+    const renderBtn = (p) => `
+      <button type="button" class="ccr-edit-piece-btn ${controller.editBrush === p ? "active" : ""}" data-brush="${p}" title="Place ${p}">
+        ${PIECE_SVGS[p] || escapeHtml(p)}
+      </button>
+    `;
+    editorHtml = `
+      <div class="ccr-pos-editor">
+        <div class="ccr-pos-editor-head">
+          <span>Click any square on the board to place or clear pieces</span>
+          <button type="button" class="cc-btn cc-btn-xs cc-btn-green" data-pos-act="edit-done">✓ Done</button>
+        </div>
+        <div class="ccr-edit-palette-row">${EDIT_PALETTE_WHITE.map(renderBtn).join("")}</div>
+        <div class="ccr-edit-palette-row">
+          ${EDIT_PALETTE_BLACK.map(renderBtn).join("")}
+          <button type="button" class="ccr-edit-piece-btn eraser ${controller.editBrush === null ? "active" : ""}" data-brush="" title="Erase piece">✕</button>
+        </div>
+      </div>
+    `;
+  }
+
+  let linesBodyHtml = `<p class="muted">Play moves directly on the board or check Stockfish lines below.</p>`;
+  const linesKind = controller.latestLinesKind;
+  const linesPayload = controller.latestLinesPayload;
+  if (!validity.ok) {
+    linesBodyHtml = `<p class="muted">${escapeHtml(validity.reason)}</p>`;
+  } else if (linesKind === "lines_loading") {
+    linesBodyHtml = `<p class="muted">Calculating top Stockfish moves...</p>`;
+  } else if (linesKind === "lines_error") {
+    linesBodyHtml = `<p class="muted">${escapeHtml(linesPayload || "Unable to evaluate position.")}</p>`;
+  } else if (linesPayload?.is_game_over) {
+    linesBodyHtml = `<p class="muted">${escapeHtml(linesPayload.outcome_text || "Game over")}</p>`;
+  } else if (linesPayload?.lines?.length) {
+    linesBodyHtml = linesPayload.lines
+      .slice(0, 3)
+      .map((line) => {
+        const ev = formatEvalText(line.eval_cp, line.mate);
+        const mvHtml = (line.line_san || [line.move_san]).map(toFigurineHtml).join("  ");
+        return `
+          <div class="ccr-line-row" data-pos-line-uci="${escapeHtml(line.move_uci || "")}">
+            <span class="ccr-line-ev ${ev.startsWith("-") ? "neg" : ""}">${ev}</span>
+            <span class="ccr-line-mv">${mvHtml}</span>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  const hasSandboxMoves = Boolean(session.sandbox && session.sandbox.nodes.length > 1);
+  const hasAnnotations = controller.boardView.hasAnnotations();
+
+  container.innerHTML = `
+    <div class="ccr-pos-scroll">
+      <div class="ccr-pos-status-card">
+        <div>
+          <div class="ccr-pos-source">${escapeHtml(sourceLabel)}</div>
+          <div class="ccr-pos-sub">${turn === "white" ? "White to move" : "Black to move"} · Play moves on the board or vs Bot</div>
+        </div>
+        <span class="ccr-bubble-eval ${isDarkEval ? "dark" : ""}">${escapeHtml(evalText)}</span>
+      </div>
+
+      ${alertHtml}
+
+      <div class="ccr-pos-turn-toggle" role="group" aria-label="Side to move">
+        <button type="button" class="ccr-pos-turn-btn ${turn === "white" ? "active" : ""}" data-pos-turn="w">♔ White to move</button>
+        <button type="button" class="ccr-pos-turn-btn ${turn === "black" ? "active" : ""}" data-pos-turn="b">♚ Black to move</button>
+      </div>
+
+      <div class="ccr-pos-actions-grid">
+        <button type="button" class="ccr-act-btn primary" data-pos-act="practice" ${validity.ok ? "" : "disabled"}>🤖 Practice vs Bot</button>
+        <button type="button" class="ccr-act-btn" data-pos-act="rotate" title="Rotate board 180° if upside down">🔄 Rotate 180°</button>
+        <button type="button" class="ccr-act-btn ${controller.editBoardActive ? "accent" : ""}" data-pos-act="edit">✏️ ${controller.editBoardActive ? "Editing" : "Edit Pieces"}</button>
+        <button type="button" class="ccr-act-btn" data-pos-act="scan-new">📷 Scan New</button>
+      </div>
+
+      ${editorHtml}
+
+      <div class="ccr-lines-box">
+        <div class="ccr-pos-lines-head">
+          <span>Top Stockfish Lines</span>
+          <span class="muted">${escapeHtml(posEval?.outcome_text || "Click a line to play")}</span>
+        </div>
+        <div class="ccr-lines-list">${linesBodyHtml}</div>
+      </div>
+
+      <div class="ccr-pos-fen-box">
+        <label for="pos-fen-input">FEN</label>
+        <div class="ccr-pos-fen-row">
+          <input id="pos-fen-input" type="text" value="${escapeHtml(activeFen)}" spellcheck="false" />
+          <button type="button" class="cc-btn cc-btn-xs" data-pos-act="apply-fen">Apply</button>
+          <button type="button" class="cc-btn cc-btn-xs" data-pos-act="copy-fen">Copy</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="ccr-bottom-dock">
+      <div class="ccr-transport">
+        <div class="ccr-transport-group">
+          <button type="button" class="ccr-nav-btn" data-pos-act="flip" title="Flip Board (F)">⇅ Flip</button>
+          <button type="button" class="ccr-nav-btn ${controller.boardView.drawMode ? "btn-draw-active" : ""}" data-pos-act="draw" title="Draw Arrows (D)">Draw</button>
+          ${hasAnnotations ? `<button type="button" class="ccr-nav-btn" data-pos-act="clear-draw">Clear</button>` : ""}
+          ${hasSandboxMoves ? `<button type="button" class="ccr-nav-btn" data-pos-act="reset-pos">↩ Reset</button>` : ""}
+        </div>
+        <div class="ccr-transport-group">
+          <span class="cc-turn-pill ${turn}">${turn === "white" ? "White" : "Black"}</span>
+        </div>
+      </div>
+    </div>
+  `;
+
+  container.querySelectorAll("[data-pos-turn]").forEach((btn) => {
+    btn.addEventListener("click", () => controller.setPositionTurn(btn.dataset.posTurn));
+  });
+  container.querySelector('[data-pos-act="practice"]')?.addEventListener("click", () => controller.openPracticeSetup());
+  container.querySelector('[data-pos-act="rotate"]')?.addEventListener("click", () => controller.rotatePositionBoard());
+  container.querySelector('[data-pos-act="edit"]')?.addEventListener("click", () => controller.toggleEditBoard());
+  container.querySelector('[data-pos-act="edit-done"]')?.addEventListener("click", () => controller.toggleEditBoard(false));
+  container.querySelector('[data-pos-act="scan-new"]')?.addEventListener("click", () => {
+    document.getElementById("open-scan-btn")?.click();
+  });
+  container.querySelectorAll("[data-brush]").forEach((btn) => {
+    btn.addEventListener("click", () => controller.setEditBrush(btn.dataset.brush || null));
+  });
+  container.querySelectorAll("[data-pos-line-uci]").forEach((row) => {
+    row.addEventListener("click", () => {
+      const uci = row.dataset.posLineUci;
+      if (uci) session.handleBoardMove(uci);
+    });
+  });
+
+  const fenInput = container.querySelector("#pos-fen-input");
+  const applyFen = () => {
+    const val = (fenInput?.value || "").trim();
+    if (!val) return;
+    try {
+      controller.loadFenString(val);
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+  container.querySelector('[data-pos-act="apply-fen"]')?.addEventListener("click", applyFen);
+  fenInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      applyFen();
+    }
+  });
+  const copyBtn = container.querySelector('[data-pos-act="copy-fen"]');
+  copyBtn?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(activeFen);
+      copyBtn.textContent = "Copied!";
+      setTimeout(() => {
+        copyBtn.textContent = "Copy";
+      }, 1400);
+    } catch (_) {
+      fenInput?.select();
+    }
+  });
+
+  container.querySelector('[data-pos-act="flip"]')?.addEventListener("click", () => controller.toggleFlip());
+  container.querySelector('[data-pos-act="draw"]')?.addEventListener("click", () => controller.toggleDrawMode());
+  container.querySelector('[data-pos-act="clear-draw"]')?.addEventListener("click", () => controller.boardView.clearAnnotations());
+  container.querySelector('[data-pos-act="reset-pos"]')?.addEventListener("click", () => session.exitSandbox());
 }
 
 export function renderSummaryReport(container, controller, { showFooter = true } = {}) {
@@ -1120,7 +1449,25 @@ export function renderAiCoachPanel(aiEls, controller) {
   }
 
   if (aiEls.pillarsWrap) {
-    if (!move) {
+    if (!move && session.position) {
+      const activeFen = session.getCurrentFen();
+      const posEval = session.posEvalCache.get(activeFen) || (!session.sandbox && session.position.evalData) || null;
+      const topLine = posEval?.lines?.[0];
+      const turnCap = activeFen.split(" ")[1] === "b" ? "Black" : "White";
+      if (aiEls.modePill) {
+        aiEls.modePill.textContent = hasKey ? "AI Coach" : "Stockfish Coach";
+      }
+      const evLabel = posEval ? formatEvalText(posEval.eval_cp, posEval.mate) : "Calculating...";
+      const bestSummary = topLine
+        ? `Top Stockfish move for ${turnCap}: **${topLine.move_san}** (${(topLine.line_san || []).slice(0, 4).join(" ")}).`
+        : "Evaluating this position with Stockfish...";
+      aiEls.pillarsWrap.innerHTML = `
+        <div class="ccr-pillar instead">
+          <span class="ccr-pillar-label">Position Insight · ${escapeHtml(evLabel)}</span>
+          <div class="ccr-pillar-body">${renderRichCoachHtml(bestSummary)} Ask in Chat to explore threats, plans, or test moves like *"What if I played Nf3?"*.</div>
+        </div>
+      `;
+    } else if (!move) {
       aiEls.pillarsWrap.innerHTML = `<div class="ccr-pillar"><span class="ccr-pillar-label">Position Insight</span><div class="ccr-pillar-body">Step to any move to inspect the 4-pillar Stockfish &amp; AI breakdown.</div></div>`;
     } else {
       const cached = session.explanations.get(move.ply);
@@ -1330,6 +1677,7 @@ export function bindReviewKeyboard(controller, { onToggleAi } = {}) {
     } else if ((e.key === "a" || e.key === "A") && onToggleAi) {
       onToggleAi();
     } else if (e.key === "Escape") {
+      if (controller.editBoardActive) controller.toggleEditBoard(false);
       if (controller.boardView.drawMode) controller.toggleDrawMode(false);
       controller.boardView.clearSelection();
       controller.boardView.clearAnnotations();

@@ -1,5 +1,6 @@
-import { parseFenBoard } from "/static/board.js?v=3";
+import { parseFenBoard } from "/static/board.js?v=4";
 import { browserEngine, BrowserEnginePool } from "/static/browser_engine.js?v=2";
+import { normalizeFen, validatePlayableFen } from "/static/fen_scanner.js?v=1";
 import {
   formatMoveLabel,
   formatMoveLabelHtml,
@@ -634,6 +635,7 @@ export class ChesscomSession {
     this.onProgress = onProgress || (() => {});
 
     this.review = null;
+    this.position = null; // { fen, source, reliable, orientation, lowConfidenceSquares, evalData, scanNote }
     this.ply = 0;
     this.flipped = false;
     this.boardTheme = localStorage.getItem("cc_board_theme") || "green";
@@ -666,6 +668,7 @@ export class ChesscomSession {
   goHome() {
     this._stopAutoPlay();
     this.review = null;
+    this.position = null;
     this.ply = 0;
     this.variation = null;
     this.sandbox = null;
@@ -721,6 +724,9 @@ export class ChesscomSession {
   }
 
   getBaseGameFen() {
+    if (!this.review && this.position) {
+      return this.position.fen;
+    }
     if (!this.review || this.ply === 0) {
       return this.review?.moves[0]?.fen_before || START_FEN;
     }
@@ -744,21 +750,39 @@ export class ChesscomSession {
   }
 
   _syncUrlAndStorage() {
-    if (!this.review) return;
-    sessionStorage.setItem("cc_last_game_hash", this.review.game_hash);
-    sessionStorage.setItem("cc_last_ply", String(this.ply));
+    if (this.review) {
+      sessionStorage.setItem("cc_last_game_hash", this.review.game_hash);
+      sessionStorage.setItem("cc_last_ply", String(this.ply));
 
-    const url = new URL(window.location.href);
-    url.searchParams.set("game", this.review.game_hash);
-    url.searchParams.set("ply", String(this.ply));
-    url.searchParams.delete("sample");
-    window.history.replaceState({}, "", url.toString());
+      const url = new URL(window.location.href);
+      url.searchParams.set("game", this.review.game_hash);
+      url.searchParams.set("ply", String(this.ply));
+      url.searchParams.delete("sample");
+      url.searchParams.delete("fen");
+      window.history.replaceState({}, "", url.toString());
 
-    document.querySelectorAll("a.proto-pill[data-proto]").forEach((a) => {
-      const base = a.dataset.baseHref || a.getAttribute("href").split("?")[0];
-      a.dataset.baseHref = base;
-      a.setAttribute("href", `${base}?game=${encodeURIComponent(this.review.game_hash)}&ply=${this.ply}`);
-    });
+      document.querySelectorAll("a.proto-pill[data-proto]").forEach((a) => {
+        const base = a.dataset.baseHref || a.getAttribute("href").split("?")[0];
+        a.dataset.baseHref = base;
+        a.setAttribute("href", `${base}?game=${encodeURIComponent(this.review.game_hash)}&ply=${this.ply}`);
+      });
+      return;
+    }
+    if (this.position) {
+      try {
+        sessionStorage.removeItem("cc_last_game_hash");
+        sessionStorage.removeItem("cc_last_ply");
+      } catch (_) {
+        // ignore
+      }
+      const url = new URL(window.location.href);
+      url.searchParams.delete("game");
+      url.searchParams.delete("ply");
+      url.searchParams.delete("view");
+      url.searchParams.delete("sample");
+      url.searchParams.set("fen", this.position.fen);
+      window.history.replaceState({}, "", url.toString());
+    }
   }
 
   _seedPosEvalCacheFromReview(review) {
@@ -781,6 +805,7 @@ export class ChesscomSession {
 
   applyReview(review, initialPly = null) {
     this._stopAutoPlay();
+    this.position = null;
     if (!review.player_color && review.headers) {
       const inferredColor = resolveSavedPlayerColor(review.headers);
       if (inferredColor) {
@@ -825,15 +850,98 @@ export class ChesscomSession {
     this.refreshCurrentPositionLines();
   }
 
+  loadFenPosition(
+    rawFen,
+    {
+      source = "fen",
+      reliable = true,
+      orientation = "white",
+      lowConfidenceSquares = [],
+      flipped = null,
+      scanNote = "",
+    } = {}
+  ) {
+    const fen = normalizeFen(rawFen);
+    this._stopAutoPlay();
+    this.review = null;
+    this.ply = 0;
+    this.variation = null;
+    this.sandbox = null;
+    this.practice = null;
+    this.retry = null;
+    this.explanations.clear();
+    this.summary = null;
+    this.chatHistory = [];
+    this.shouldAnimateBoard = false;
+    this.flipped = flipped !== null ? Boolean(flipped) : orientation === "black";
+    this.position = {
+      fen,
+      source,
+      reliable: Boolean(reliable),
+      orientation: orientation === "black" ? "black" : "white",
+      lowConfidenceSquares: Array.isArray(lowConfidenceSquares) ? [...lowConfidenceSquares] : [],
+      evalData: this.posEvalCache.get(fen) || null,
+      scanNote: String(scanNote || ""),
+    };
+    this._syncUrlAndStorage();
+    this.onUpdate("position");
+    const validity = validatePlayableFen(fen);
+    if (validity.ok) {
+      this.refreshCurrentPositionLines();
+    } else {
+      this.onUpdate("lines_error", validity.reason);
+    }
+    return this.position;
+  }
+
+  updatePositionFen(nextFen, { clearLowConfidence = false } = {}) {
+    const fen = normalizeFen(nextFen);
+    if (!this.position) {
+      return this.loadFenPosition(fen, { source: "fen" });
+    }
+    this._stopAutoPlay();
+    this.sandbox = null;
+    this.practice = null;
+    this.retry = null;
+    this.variation = null;
+    this.chatHistory = [];
+    this.shouldAnimateBoard = false;
+    this.position.fen = fen;
+    this.position.evalData = this.posEvalCache.get(fen) || null;
+    if (clearLowConfidence) {
+      this.position.lowConfidenceSquares = [];
+      this.position.reliable = true;
+    }
+    this._syncUrlAndStorage();
+    this.onUpdate("position");
+    const validity = validatePlayableFen(fen);
+    if (validity.ok) {
+      this.refreshCurrentPositionLines();
+    } else {
+      this.onUpdate("lines_error", validity.reason);
+    }
+    return this.position;
+  }
+
   async initFromUrlOrSession() {
     await this.refreshHealth();
     if (this.isBrowserEngineActive()) {
       browserEngine.idleWarmup(getUserSettings().wasm_workers);
     }
     const params = new URLSearchParams(window.location.search);
+    const fenParam = params.get("fen");
     const sampleKey = params.get("sample");
     const gameHash = params.get("game") || sessionStorage.getItem("cc_last_game_hash");
     const plyParam = params.get("ply") || sessionStorage.getItem("cc_last_ply");
+
+    if (fenParam) {
+      try {
+        this.loadFenPosition(fenParam, { source: "url" });
+        return true;
+      } catch (_) {
+        // Fall through if URL fen is invalid
+      }
+    }
 
     if (sampleKey && SAMPLE_GAMES[sampleKey]) {
       const sg = SAMPLE_GAMES[sampleKey];
@@ -1420,6 +1528,11 @@ export class ChesscomSession {
     this.variation = null;
     this.retry = null;
     const baseFen = this.getCurrentFen();
+    const validity = validatePlayableFen(baseFen);
+    if (!validity.ok) {
+      alert(validity.reason);
+      return;
+    }
     const boardTurn = baseFen.split(" ")[1] === "b" ? "black" : "white";
     const resolvedUserColor = userColor || boardTurn;
 
@@ -1574,6 +1687,12 @@ export class ChesscomSession {
       const effectiveBotReply = this.practice?.active ? true : botReply;
       const effectiveBotElo = this.practice?.active ? this.practice.elo : botElo;
       const currentFen = this.getCurrentFen();
+      const validity = validatePlayableFen(currentFen);
+      if (!validity.ok) {
+        playIllegal();
+        this.onUpdate("sandbox_illegal", validity.reason);
+        return;
+      }
       const res = await apiJson("/api/sandbox/move", {
         method: "POST",
         body: JSON.stringify({
@@ -1823,6 +1942,11 @@ export class ChesscomSession {
 
   async refreshCurrentPositionLines() {
     const fen = this.getCurrentFen();
+    const validity = validatePlayableFen(fen);
+    if (!validity.ok) {
+      this.onUpdate("lines_error", validity.reason);
+      return null;
+    }
     if (this.sandbox && this.sandbox.nodes.length > 0) {
       const last = this.sandbox.nodes[this.sandbox.nodes.length - 1];
       if (last.evalData) {
@@ -1832,6 +1956,9 @@ export class ChesscomSession {
     }
     if (this.posEvalCache.has(fen)) {
       const cached = this.posEvalCache.get(fen);
+      if (!this.review && this.position && fen === this.position.fen) {
+        this.position.evalData = cached;
+      }
       this.onUpdate("lines", cached);
       return cached;
     }
@@ -1843,6 +1970,9 @@ export class ChesscomSession {
         movetimeMs: 500,
       });
       this.posEvalCache.set(fen, ev);
+      if (!this.review && this.position && fen === this.position.fen) {
+        this.position.evalData = ev;
+      }
       if (this.getCurrentFen() === fen) {
         this.onUpdate("lines", ev);
       }
@@ -1882,6 +2012,23 @@ export class ChesscomSession {
       };
     }
 
+    let moveCtx = move || {};
+    if (!move) {
+      const evalData = this.posEvalCache.get(fen) || (!this.sandbox && this.position?.evalData) || null;
+      const topLine = evalData?.lines?.[0];
+      if (topLine) {
+        moveCtx = {
+          fen_before: fen,
+          best_move_san: topLine.move_san,
+          best_move_uci: topLine.move_uci,
+          best_line_san: topLine.line_san || [],
+          eval_before_cp: evalData.eval_cp,
+          mate_before: evalData.mate,
+          alternatives: evalData.lines,
+        };
+      }
+    }
+
     const res = await apiJson("/api/ask", {
       method: "POST",
       body: JSON.stringify({
@@ -1889,8 +2036,8 @@ export class ChesscomSession {
         ply: this.sandbox || this.retry ? null : this.ply || null,
         fen,
         question,
-        player_color: this.review?.player_color || null,
-        move_context: move || {},
+        player_color: this.review?.player_color || (this.practice?.active ? this.practice.userColor : null),
+        move_context: moveCtx,
         history: this.chatHistory,
         what_if_precomputed: whatIfPrecomputed,
       }),
@@ -1964,6 +2111,15 @@ export class ChesscomSession {
       const nextUci = this.variation.movesUci[idx];
       if (nextUci) {
         arrows.push({ uci: nextUci, color: isExplain ? "#5c8bb0" : "#81b64c" });
+      }
+    } else if (!this.review && this.position) {
+      const evalData = this.posEvalCache.get(this.position.fen) || this.position.evalData;
+      const bestLine = evalData?.lines?.[0];
+      if (bestLine?.move_uci && !this.practice?.active) {
+        arrows.push({ uci: bestLine.move_uci, color: "#81b64c" });
+      }
+      for (const sq of this.position.lowConfidenceSquares || []) {
+        highlights.push({ square: sq, color: "#f7c631", opacity: 0.34 });
       }
     } else {
       const move = this.getCurrentMove();

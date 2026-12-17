@@ -175,6 +175,11 @@ def test_frontend_route_and_static_assets():
             "empty-view",
             "summary-view",
             "review-view",
+            "position-view",
+            "open-scan-btn",
+            "scan-modal",
+            "global-drop-overlay",
+            "scan-toast",
             "tab-moments",
             "tab-moves",
             "tab-report",
@@ -190,6 +195,41 @@ def test_frontend_route_and_static_assets():
             "settings-modal",
         ):
             assert hid in resp.text, f"Missing element {hid} in index.html"
+
+        for vendor_path, expected_ctype in (
+            ("/static/vendor/fenshot/fenshot.mjs", "javascript"),
+            ("/static/vendor/fenshot/chess-tiles-v2.onnx", "octet-stream"),
+            ("/static/vendor/ort/ort.wasm.min.mjs", "javascript"),
+            ("/static/vendor/ort/ort-wasm-simd-threaded.mjs", "javascript"),
+            ("/static/vendor/ort/ort-wasm-simd-threaded.wasm", "wasm"),
+        ):
+            vresp = client.get(vendor_path)
+            assert vresp.status_code == 200, f"Vendor asset {vendor_path} returned {vresp.status_code}"
+            assert expected_ctype in vresp.headers.get("content-type", "").lower()
+
+
+def test_ask_standalone_position_mode(monkeypatch):
+    monkeypatch.setattr(settings, "openrouter_api_key", "")
+    fen = "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3"
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/ask",
+            json={
+                "fen": fen,
+                "question": "What is the main threat in this position?",
+                "move_context": {
+                    "fen_before": fen,
+                    "best_move_san": "Nf6",
+                    "best_move_uci": "g8f6",
+                    "best_line_san": ["Nf6", "d3", "Bc5"],
+                    "eval_before_cp": 25,
+                },
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["mode"] == "deterministic"
+        assert "Nf6" in data["answer"]
 
         for removed_id in (
             "open-benchmark-btn",

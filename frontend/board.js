@@ -49,10 +49,11 @@ function hexToRgba(hex, alpha) {
 }
 
 export class ChessBoardView {
-  constructor(containerEl, { onSquareMove, onAnnotationsChange } = {}) {
+  constructor(containerEl, { onSquareMove, onAnnotationsChange, onSquareEdit } = {}) {
     this.container = containerEl;
     this.onSquareMove = onSquareMove || (() => {});
     this.onAnnotationsChange = onAnnotationsChange || (() => {});
+    this.onSquareEdit = onSquareEdit || (() => {});
     this.fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
     this.flipped = false;
     this.lastMove = null; // { from, to }
@@ -63,6 +64,7 @@ export class ChessBoardView {
     this.userArrows = []; // planning arrows: [{ uci, color }]
     this.userHighlights = new Map(); // square -> color
     this.drawMode = false;
+    this.editMode = false;
     this.drawClickStart = null;
     this.drawDrag = null; // { fromSq, currentSq, color, button }
     this._suppressNextClick = false;
@@ -222,6 +224,18 @@ export class ChessBoardView {
       this.drawClickStart = null;
       this.drawDrag = null;
     } else {
+      this.editMode = false;
+      this.selectedSquare = null;
+    }
+    this.render();
+  }
+
+  setEditMode(enabled) {
+    this.editMode = Boolean(enabled);
+    if (this.editMode) {
+      this.drawMode = false;
+      this.drawClickStart = null;
+      this.drawDrag = null;
       this.selectedSquare = null;
     }
     this.render();
@@ -235,7 +249,7 @@ export class ChessBoardView {
   }
 
   _getLegalTargets(sqName) {
-    if (!sqName || !this.interactive || this.drawMode) return new Set();
+    if (!sqName || !this.interactive || this.drawMode || this.editMode) return new Set();
     return getLegalTargetsForSquare(this.fen, sqName);
   }
 
@@ -335,6 +349,10 @@ export class ChessBoardView {
       return;
     }
     if (this.drawMode || e?.altKey || e?.shiftKey) return;
+    if (this.editMode) {
+      this.onSquareEdit(sqName);
+      return;
+    }
 
     if (this.hasAnnotations()) {
       this.clearAnnotations();
@@ -467,8 +485,9 @@ export class ChessBoardView {
   render() {
     const { grid } = parseFenBoard(this.fen);
     this.container.innerHTML = "";
-    this.container.classList.toggle("interactive-board", this.interactive && !this.drawMode);
+    this.container.classList.toggle("interactive-board", this.interactive && !this.drawMode && !this.editMode);
     this.container.classList.toggle("draw-mode-board", this.drawMode);
+    this.container.classList.toggle("edit-mode-board", this.editMode);
 
     const gridEl = document.createElement("div");
     gridEl.className = "board-grid";
@@ -533,7 +552,7 @@ export class ChessBoardView {
           const pieceEl = document.createElement("div");
           pieceEl.className = "piece";
           pieceEl.innerHTML = PIECE_SVGS[pieceChar];
-          if (this.interactive && !this.drawMode && this._isTurnPiece(pieceChar)) {
+          if (this.interactive && !this.drawMode && !this.editMode && this._isTurnPiece(pieceChar)) {
             pieceEl.draggable = true;
             pieceEl.classList.add("movable-piece");
             pieceEl.addEventListener("dragstart", (e) => {
@@ -560,7 +579,7 @@ export class ChessBoardView {
         }
 
         sqEl.addEventListener("dragover", (e) => {
-          if (!this.interactive || this.drawMode || !this.dragFromSquare) return;
+          if (!this.interactive || this.drawMode || this.editMode || !this.dragFromSquare) return;
           e.preventDefault();
           if (!this._dragLegalTargets || this._dragLegalTargets.has(sqName)) {
             sqEl.classList.add("drag-over");
@@ -570,7 +589,8 @@ export class ChessBoardView {
           sqEl.classList.remove("drag-over");
         });
         sqEl.addEventListener("drop", (e) => {
-          if (!this.interactive || this.drawMode) return;
+          if (!this.dragFromSquare && e.dataTransfer?.files?.length) return;
+          if (!this.interactive || this.drawMode || this.editMode) return;
           e.preventDefault();
           sqEl.classList.remove("drag-over");
           const fromSq = this.dragFromSquare || e.dataTransfer?.getData("text/plain");

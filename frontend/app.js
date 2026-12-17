@@ -17,11 +17,18 @@ import {
   renderEmptyStarter,
   renderFilterChips,
   renderMovesTable,
+  renderPositionView,
   renderPracticeAndSandbox,
   renderRichCoachHtml,
   renderSummaryReport,
   toFigurineHtml,
-} from "/static/review_ui.js?v=2";
+} from "/static/review_ui.js?v=3";
+import {
+  extractImageFromClipboard,
+  extractImageFromDataTransfer,
+  looksLikeFen,
+  scanBoardImage,
+} from "/static/fen_scanner.js?v=1";
 
 const els = {
   main: document.getElementById("studio-main"),
@@ -32,6 +39,18 @@ const els = {
   emptyView: document.getElementById("empty-view"),
   summaryView: document.getElementById("summary-view"),
   reviewView: document.getElementById("review-view"),
+  positionView: document.getElementById("position-view"),
+  openScanBtn: document.getElementById("open-scan-btn"),
+  scanModal: document.getElementById("scan-modal"),
+  scanDropzone: document.getElementById("scan-dropzone"),
+  scanFileInput: document.getElementById("scan-file-input"),
+  scanPreviewWrap: document.getElementById("scan-preview-wrap"),
+  scanPreviewImg: document.getElementById("scan-preview-img"),
+  scanStatus: document.getElementById("scan-status"),
+  scanFenInput: document.getElementById("scan-fen-input"),
+  scanFenLoadBtn: document.getElementById("scan-fen-load-btn"),
+  globalDropOverlay: document.getElementById("global-drop-overlay"),
+  scanToast: document.getElementById("scan-toast"),
   coachAvatar: document.getElementById("coach-avatar"),
   bubbleBadge: document.getElementById("bubble-badge"),
   bubbleTitle: document.getElementById("bubble-title"),
@@ -291,9 +310,13 @@ function renderAll(kind, ctrl) {
   els.emptyView?.classList.toggle("hidden", phase !== "empty");
   els.summaryView?.classList.toggle("hidden", phase !== "summary");
   els.reviewView?.classList.toggle("hidden", phase !== "review");
+  els.positionView?.classList.toggle("hidden", phase !== "position");
   els.btnNextKey?.classList.toggle("hidden", phase !== "review");
+  document
+    .querySelector('[data-coach-q="Why was this move weak or strong?"]')
+    ?.classList.toggle("hidden", phase === "position");
 
-  if (kind === "review") {
+  if (kind === "review" || kind === "position") {
     clearChatThread();
   }
 
@@ -314,6 +337,38 @@ function renderAll(kind, ctrl) {
       ctrl
     );
     renderEmptyChatWelcome();
+    return;
+  }
+
+  if (phase === "position") {
+    if (els.headerTitle) els.headerTitle.textContent = "Board Position";
+    if (els.headerSub) {
+      els.headerSub.textContent =
+        ctrl.session.position?.source === "scan"
+          ? "Scanned Screenshot · Review & Play"
+          : "FEN Position · Review & Play";
+    }
+    const activeTurn = ctrl.session.getCurrentFen().split(" ")[1] === "b" ? "Black" : "White";
+    if (els.aiMovePill) {
+      els.aiMovePill.textContent = `${activeTurn} to move`;
+    }
+    if (els.stepAskChip) {
+      els.stepAskChip.classList.add("hidden");
+    }
+    renderAiCoachPanel(
+      {
+        modePill: els.aiModePill,
+        nokeyBar: els.aiNokey,
+        pillarsWrap: els.aiPillars,
+        linesStatus: els.linesStatus,
+        linesList: els.linesList,
+        chatInput: els.chatInput,
+      },
+      ctrl
+    );
+    renderPositionView(els.positionView, ctrl);
+    renderPracticeAndSandbox(els.practiceSlot, ctrl);
+    if (!hasChatMessages) renderEmptyChatWelcome();
     return;
   }
 
@@ -460,6 +515,212 @@ els.chatForm?.addEventListener("submit", (e) => {
 
 bindReviewKeyboard(controller, {
   onToggleAi: () => setAiPanelOpen(!aiPanelOpen, { focusInput: !aiPanelOpen }),
+});
+
+// Screenshot & FEN Board Scanner (Paste anywhere, Drop anywhere, or Modal)
+let scanningInFlight = false;
+let previewObjectUrl = null;
+let globalDragDepth = 0;
+
+function showScanToast(message) {
+  if (!els.scanToast) return;
+  els.scanToast.textContent = message;
+  els.scanToast.classList.remove("hidden");
+}
+
+function hideScanToast() {
+  els.scanToast?.classList.add("hidden");
+}
+
+function setScanPreview(fileOrBlob) {
+  if (!els.scanPreviewWrap || !els.scanPreviewImg) return;
+  if (previewObjectUrl) {
+    URL.revokeObjectURL(previewObjectUrl);
+    previewObjectUrl = null;
+  }
+  if (!fileOrBlob) {
+    els.scanPreviewWrap.classList.add("hidden");
+    els.scanPreviewImg.removeAttribute("src");
+    return;
+  }
+  previewObjectUrl = URL.createObjectURL(fileOrBlob);
+  els.scanPreviewImg.src = previewObjectUrl;
+  els.scanPreviewWrap.classList.remove("hidden");
+}
+
+function setScanModalStatus(message, kind = "info") {
+  if (!els.scanStatus) return;
+  if (!message) {
+    els.scanStatus.classList.add("hidden");
+    els.scanStatus.textContent = "";
+    els.scanStatus.className = "scan-status hidden";
+    return;
+  }
+  els.scanStatus.textContent = message;
+  els.scanStatus.className = `scan-status ${kind}`;
+}
+
+function openScanModal() {
+  setScanModalStatus("");
+  setScanPreview(null);
+  if (els.scanFenInput && controller.session.position) {
+    els.scanFenInput.value = controller.session.position.fen;
+  }
+  controller.modals.openModal(els.scanModal);
+}
+
+async function handleImageScan(fileOrBlob) {
+  if (!fileOrBlob || scanningInFlight) return;
+  scanningInFlight = true;
+  const modalOpen = els.scanModal && !els.scanModal.classList.contains("hidden");
+  if (modalOpen) {
+    setScanPreview(fileOrBlob);
+    setScanModalStatus("Scanning chessboard in your browser...", "info");
+  }
+  showScanToast("Scanning chessboard...");
+
+  try {
+    const result = await scanBoardImage(fileOrBlob, {
+      onStatus: (msg) => {
+        showScanToast(msg);
+        if (modalOpen) setScanModalStatus(msg, "info");
+      },
+    });
+    hideScanToast();
+    if (!result.found) {
+      setScanPreview(fileOrBlob);
+      setScanModalStatus(
+        "No chessboard detected in that image. Try cropping closer to the board or paste a FEN below.",
+        "error"
+      );
+      controller.modals.openModal(els.scanModal);
+      return;
+    }
+    setScanModalStatus("");
+    setScanPreview(null);
+    controller.modals.closeModals();
+    controller.loadScannedPosition(result);
+  } catch (err) {
+    hideScanToast();
+    setScanPreview(fileOrBlob);
+    setScanModalStatus(`Could not scan image: ${err.message}`, "error");
+    controller.modals.openModal(els.scanModal);
+  } finally {
+    scanningInFlight = false;
+    if (els.scanFileInput) els.scanFileInput.value = "";
+  }
+}
+
+function loadFenFromInput() {
+  const raw = (els.scanFenInput?.value || "").trim();
+  if (!raw) {
+    setScanModalStatus("Paste a FEN string first.", "error");
+    return;
+  }
+  try {
+    controller.loadFenString(raw);
+    setScanModalStatus("");
+    controller.modals.closeModals();
+  } catch (err) {
+    setScanModalStatus(err.message, "error");
+  }
+}
+
+els.openScanBtn?.addEventListener("click", openScanModal);
+els.scanDropzone?.addEventListener("click", () => els.scanFileInput?.click());
+els.scanDropzone?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    els.scanFileInput?.click();
+  }
+});
+els.scanFileInput?.addEventListener("change", () => {
+  const file = els.scanFileInput.files?.[0];
+  if (file) handleImageScan(file);
+});
+els.scanDropzone?.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  els.scanDropzone.classList.add("drag-hover");
+});
+els.scanDropzone?.addEventListener("dragleave", () => {
+  els.scanDropzone.classList.remove("drag-hover");
+});
+els.scanDropzone?.addEventListener("drop", (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  els.scanDropzone.classList.remove("drag-hover");
+  const file = extractImageFromDataTransfer(e.dataTransfer);
+  if (file) handleImageScan(file);
+});
+els.scanFenLoadBtn?.addEventListener("click", loadFenFromInput);
+els.scanFenInput?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    loadFenFromInput();
+  }
+});
+
+document.addEventListener("paste", (e) => {
+  const imgFile = extractImageFromClipboard(e.clipboardData);
+  if (imgFile) {
+    e.preventDefault();
+    handleImageScan(imgFile);
+    return;
+  }
+  const activeTag = (document.activeElement?.tagName || "").toLowerCase();
+  const isEditable =
+    activeTag === "input" ||
+    activeTag === "textarea" ||
+    activeTag === "select" ||
+    document.activeElement?.isContentEditable;
+  if (isEditable) return;
+
+  const text = (e.clipboardData?.getData("text/plain") || "").trim();
+  if (looksLikeFen(text)) {
+    e.preventDefault();
+    try {
+      controller.modals.closeModals();
+      controller.loadFenString(text);
+    } catch (_) {
+      // Ignore if invalid FEN
+    }
+  }
+});
+
+function hasDraggedFiles(e) {
+  const types = e.dataTransfer?.types;
+  return Boolean(types && Array.from(types).includes("Files"));
+}
+
+window.addEventListener("dragenter", (e) => {
+  if (!hasDraggedFiles(e)) return;
+  e.preventDefault();
+  globalDragDepth += 1;
+  els.globalDropOverlay?.classList.remove("hidden");
+});
+
+window.addEventListener("dragover", (e) => {
+  if (!hasDraggedFiles(e)) return;
+  e.preventDefault();
+});
+
+window.addEventListener("dragleave", (e) => {
+  if (!hasDraggedFiles(e)) return;
+  globalDragDepth = Math.max(0, globalDragDepth - 1);
+  if (globalDragDepth === 0) {
+    els.globalDropOverlay?.classList.add("hidden");
+  }
+});
+
+window.addEventListener("drop", (e) => {
+  if (!hasDraggedFiles(e)) return;
+  e.preventDefault();
+  globalDragDepth = 0;
+  els.globalDropOverlay?.classList.add("hidden");
+  const file = extractImageFromDataTransfer(e.dataTransfer);
+  if (file) {
+    handleImageScan(file);
+  }
 });
 
 controller.init();

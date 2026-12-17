@@ -600,19 +600,29 @@ async def ask_coach(
             f"Testing {what_if_data['candidate_san']} ({what_if_data['classification']}): "
             f"{det['why_it_hurts']} {det['what_it_leads_to']} {det['what_to_play_instead']}"
         )
-    elif best_move_details and any(
-        w in question.lower()
-        for w in (best_move_details["piece"], best_move_details["best_move_san"].lower(), "instead", "best")
+    elif best_move_details and (
+        not (move_context and move_context.get("facts"))
+        or any(
+            w in question.lower()
+            for w in (best_move_details["piece"], best_move_details["best_move_san"].lower(), "instead", "best")
+        )
     ):
         parts = [
-            f"{best_move_details['best_move_san']} moves the {best_move_details['piece']} from {best_move_details['from_square']} to {best_move_details['to_square']}."
+            f"Top Stockfish move is {best_move_details['best_move_san']}, moving the {best_move_details['piece']} from {best_move_details['from_square']} to {best_move_details['to_square']}."
+            if not (move_context and move_context.get("facts"))
+            else f"{best_move_details['best_move_san']} moves the {best_move_details['piece']} from {best_move_details['from_square']} to {best_move_details['to_square']}."
         ]
+        if best_move_details["gives_check"]:
+            parts.append("It delivers check.")
         if best_move_details["defends_own_pieces"]:
             parts.append(f"It reinforces {', '.join(best_move_details['defends_own_pieces'][:3])}.")
         if best_move_details["attacks_enemy_pieces"]:
             parts.append(f"It puts pressure on {', '.join(best_move_details['attacks_enemy_pieces'][:3])}.")
         if best_move_details["positional_benefits"]:
             parts.append(f"Positionally, it {', '.join(best_move_details['positional_benefits'][:2])}.")
+        best_line = (move_context or {}).get("best_line_san") or []
+        if not (move_context and move_context.get("facts")) and len(best_line) > 1:
+            parts.append(f"Main continuation: {' '.join(best_line[:5])}.")
         fallback = " ".join(parts)
     elif move_context and move_context.get("facts"):
         det = (move_context["facts"] or {}).get("deterministic_explanation") or {}

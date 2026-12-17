@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Chess Coach Studio — Stockfish + Grounded AI Coach</title>
   <link rel="stylesheet" href="/static/chesscom_base.css?v=5" />
-  <link rel="stylesheet" href="/static/styles.css?v=7" />
+  <link rel="stylesheet" href="/static/styles.css?v=8" />
 </head>
 <body class="theme-green ccr-body">
   <header class="proto-topbar ccr-topbar">
@@ -27,6 +27,7 @@
       <input id="username-input" type="text" placeholder="Username" />
       <button id="fetch-games-btn" class="cc-btn cc-btn-sm cc-btn-green">Load</button>
       <button id="open-pgn-btn" class="cc-btn cc-btn-sm">Paste PGN</button>
+      <button id="open-scan-btn" class="cc-btn cc-btn-sm cc-btn-accent" title="Scan a chessboard screenshot or paste a FEN (or press Ctrl+V anywhere)">📷 Scan Board</button>
       <button id="open-recent-btn" class="cc-btn cc-btn-sm">Recent</button>
       <button id="btn-sound-toggle" class="cc-btn cc-btn-sm cc-btn-accent" title="Toggle chess sounds">🔊 Sound</button>
       <select id="board-theme-select" aria-label="Board Theme">
@@ -166,6 +167,9 @@
           </div>
         </div>
       </div>
+
+      <!-- Phase 3: Standalone Position / Screenshot Mode -->
+      <div id="position-view" class="ccr-phase-view hidden"></div>
     </aside>
 
     <!-- Right: Dedicated, Spacious, Hideable, Chat-First AI Coach Panel -->
@@ -262,6 +266,31 @@
     </div>
   </div>
 
+  <div id="scan-modal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Scan Board Screenshot or Load FEN</h3>
+        <button class="cc-btn cc-btn-xs modal-close">&times;</button>
+      </div>
+      <div id="scan-dropzone" class="scan-dropzone" tabindex="0" role="button" aria-label="Upload, drop, or paste a chessboard screenshot">
+        <input id="scan-file-input" type="file" accept="image/*" class="hidden" />
+        <div class="scan-dropzone-icon">📷</div>
+        <div class="scan-dropzone-title">Drop a board image, click to upload, or press <strong>Ctrl+V</strong></div>
+        <div class="muted">Runs 100% in your browser — supports Chess.com, Lichess, YouTube, and book diagrams.</div>
+      </div>
+      <div id="scan-preview-wrap" class="scan-preview-wrap hidden">
+        <img id="scan-preview-img" alt="Board screenshot preview" />
+      </div>
+      <div id="scan-status" class="scan-status hidden"></div>
+      <div class="scan-divider"><span>or paste a FEN position</span></div>
+      <div class="scan-fen-row">
+        <input id="scan-fen-input" type="text" placeholder="rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1" />
+        <button type="button" id="scan-fen-load-btn" class="cc-btn cc-btn-green">Load Position</button>
+      </div>
+    </div>
+  </div>
+
   <div id="recent-modal" class="modal hidden">
     <div class="modal-backdrop"></div>
     <div class="modal-card modal-wide">
@@ -350,6 +379,16 @@
     </div>
   </div>
 
-  <script type="module" src="/static/app.js?v=12"></script>
+  <div id="global-drop-overlay" class="scan-drop-overlay hidden" aria-hidden="true">
+    <div class="scan-drop-overlay-card">
+      <div style="font-size:2rem;">📷</div>
+      <strong>Drop board screenshot to scan &amp; play</strong>
+      <span class="muted">Goes straight to the board for review and play</span>
+    </div>
+  </div>
+
+  <div id="scan-toast" class="scan-toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/static/app.js?v=13"></script>
 </body>
 </html>
