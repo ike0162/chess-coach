@@ -179,3 +179,27 @@ def test_royal_fork_on_queen_prioritized_and_walkthrough_shows_queen():
     assert "queen" in det["headline"].lower()
     assert "pawn on c2" not in det["headline"].lower()
     assert "double-attacks" in det["learning_moment"].lower()
+
+
+def test_skewer_refutation_extract_move_facts():
+    board_before = chess.Board("6k1/7r/8/8/1P6/4K3/8/8 w - - 0 1")
+    played_move = chess.Move.from_uci("e3e4")
+    best_move = chess.Move.from_uci("e3d4")
+    facts = extract_move_facts(
+        board_before=board_before,
+        played_move=played_move,
+        best_move=best_move,
+        best_line_uci=["e3d4", "h7h5"],
+        refutation_line_uci=["h7h4", "e4d5", "h4b4"],
+        eval_before_cp=80,
+        eval_after_cp=0,
+        mate_before=None,
+        mate_after=None,
+        win_prob_loss=12.0,
+        classification="Mistake",
+    )
+    assert "allows_skewer" in facts["summary_tags"]
+    assert any(
+        "skewer" in issue and "king on e4" in issue and "pawn on b4" in issue
+        for issue in facts["played_move_issues"]
+    )

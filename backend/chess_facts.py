@@ -740,8 +740,8 @@ def extract_move_facts(
     for s in opp_skewers_in_refutation:
         tags.append("allows_skewer")
         back_piece_name = s["back"].split(" on ")[0]
-        back_val = next((v for k, v in PIECE_NAMES.items() if v == back_piece_name), None)
-        skewer_val = PIECE_VALUES[back_val] if back_val is not None else 4
+        back_piece_type = next((k for k, v in PIECE_NAMES.items() if v == back_piece_name), None)
+        skewer_val = PIECE_VALUES[back_piece_type] if back_piece_type is not None else 4
         ranked_issues.append(
             (100 + skewer_val * 10, f"allows a {s['skewerer']} skewer on {s['square']} against {s['front']} and {s['back']}")
         )
