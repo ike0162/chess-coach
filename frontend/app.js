@@ -21,7 +21,7 @@ import {
   renderRichCoachHtml,
   renderSummaryReport,
   toFigurineHtml,
-} from "/static/review_ui.js?v=1";
+} from "/static/review_ui.js?v=2";
 
 const els = {
   main: document.getElementById("studio-main"),

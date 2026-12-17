@@ -25,7 +25,7 @@ import {
   renderClsBadgeHtml,
   renderRichCoachHtml,
   toFigurineHtml,
-} from "/static/chesscom_core.js?v=10";
+} from "/static/chesscom_core.js?v=11";
 
 export {
   BOT_TIERS,
@@ -358,9 +358,11 @@ export class ReviewController {
       return;
     }
     if (delta < 0 && v.kind === "best" && v.idx <= 1) {
-      this.explainingActive = false;
-      this.onRender("variation", this);
+      this.resumeGame();
       return;
+    }
+    if (delta > 0 && v.kind === "best" && !this.explainingActive) {
+      this.explainingActive = true;
     }
     this.session.stepVariation(delta);
   }
@@ -506,7 +508,7 @@ export class ReviewController {
         wp = last.evalData.win_prob_white;
         scoreText = formatEvalText(last.evalData.eval_cp, last.evalData.mate);
       }
-    } else if (this.session.variation && this.session.variation.kind === "best" && this.session.variation.idx === 1) {
+    } else if (this.session.variation && this.session.variation.kind === "best") {
       const rm = this.session.variation.moveRef;
       wp = rm.win_prob_before;
       scoreText = formatEvalText(rm.eval_before_cp, rm.mate_before);
@@ -961,13 +963,14 @@ export function renderActionBar(container, controller) {
 
     const atLast = v.idx >= v.movesUci.length;
     const atMin = v.kind === "explain" ? v.idx <= 0 : false;
+    const prevTitle = v.kind === "best" && v.idx <= 1 ? "Return to game" : "Previous step";
     container.innerHTML = `
       <div class="ccr-step-counter">
         <span>${v.kind === "best" ? "Best Line" : "Refutation"} · Step ${v.idx} of ${v.movesUci.length}</span>
-        <span>${atLast ? "End of line" : "Click > to step"}</span>
+        <span>${atLast ? "End of line" : "Use ← → or Next"}</span>
       </div>
       <div class="ccr-action-bar mode-explain">
-        <button type="button" class="ccr-act-btn" data-act="step-prev" ${atMin ? "disabled" : ""} title="Previous step">&lt;</button>
+        <button type="button" class="ccr-act-btn" data-act="step-prev" ${atMin ? "disabled" : ""} title="${prevTitle}">&lt;</button>
         <button type="button" class="ccr-act-btn primary" data-act="step-next" title="${atLast ? "Finish walkthrough" : "Next step"}">${atLast ? "✓ Finish" : "Next &gt;"}</button>
         <button type="button" class="ccr-act-btn" data-act="resume" title="Return to game">✓ Done</button>
       </div>
@@ -1304,8 +1307,10 @@ export function bindReviewKeyboard(controller, { onToggleAi } = {}) {
     const tag = (document.activeElement?.tagName || "").toLowerCase();
     if (tag === "input" || tag === "textarea" || tag === "select") return;
     if (e.key === "ArrowLeft") {
+      e.preventDefault();
       controller.stepMain(-1);
     } else if (e.key === "ArrowRight") {
+      e.preventDefault();
       controller.stepMain(1);
     } else if (e.key === " ") {
       e.preventDefault();

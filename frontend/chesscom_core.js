@@ -1308,7 +1308,7 @@ export class ChesscomSession {
       return;
     }
     this.variation.idx = nextIdx;
-    this.shouldAnimateBoard = Math.abs(nextIdx - prevIdx) === 1;
+    this.shouldAnimateBoard = nextIdx - prevIdx === 1;
     if (delta > 0 && nextIdx > 0) {
       playSoundForSan(this.variation.movesSan[nextIdx - 1] || "");
     } else if (delta < 0) {
@@ -1323,7 +1323,7 @@ export class ChesscomSession {
     const prevIdx = this.variation.idx;
     const clamped = Math.max(0, Math.min(this.variation.movesUci.length, targetIdx));
     this.variation.idx = clamped;
-    this.shouldAnimateBoard = Math.abs(clamped - prevIdx) === 1;
+    this.shouldAnimateBoard = clamped - prevIdx === 1;
     if (clamped > 0) {
       playSoundForSan(this.variation.movesSan[clamped - 1] || "");
     }
