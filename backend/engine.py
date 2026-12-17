@@ -334,7 +334,9 @@ def extract_pgn_positions(
             resolved_color = "black"
 
     mainline = list(game.mainline_moves())
-    game_hash = hashlib.sha256(f"{pgn_text.strip()}|d={target_depth}".encode()).hexdigest()[:24]
+    game_hash = hashlib.sha256(
+        f"{pgn_text.strip()}|d={target_depth}|pc={resolved_color or 'none'}|v=2".encode()
+    ).hexdigest()[:24]
 
     board = game.board()
     positions_before: list[chess.Board] = []
@@ -644,6 +646,7 @@ def _assemble_review_from_prelim(
             win_prob_loss=win_loss,
             classification=cls,
             alternatives=alt_dicts,
+            player_color=resolved_color,
         )
 
         moves_out.append(
@@ -890,6 +893,7 @@ def build_what_if_from_evals(
         win_prob_loss=win_loss,
         classification=cls,
         alternatives=alt_dicts,
+        player_color="white" if board.turn == chess.WHITE else "black",
     )
 
     return {

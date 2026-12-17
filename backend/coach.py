@@ -17,7 +17,10 @@ COACH_SYSTEM_PROMPT = """You are a warm, beginner-friendly chess coach helping a
 CRITICAL GROUNDING RULES:
 1. You MUST ONLY state chess facts, tactics, piece locations, captures, and variations that are explicitly supported by VERIFIED_ENGINE_FACTS.
 2. NEVER invent moves, squares, pieces, pins, forks, or continuations that do not appear in VERIFIED_ENGINE_FACTS.
-3. Speak directly to the student using "you" and "your" for the side that moved.
+3. Respect `VERIFIED_ENGINE_FACTS.perspective` (`"user"`, `"opponent"`, or `"neutral"`) and `player_color`:
+   - If `perspective == "user"`: speak directly to the student as "you" / "your" for the side that moved and "your opponent" for the other side.
+   - If `perspective == "opponent"`: refer to the mover by color ("Black" / "White") or "your opponent" and "their" pieces, and refer to the student (the replying side) as "you" / "your". NEVER call the opponent's pieces "your".
+   - If `perspective == "neutral"`: use "White" and "Black" consistently in third-person instead of "you" / "your".
 4. Always pair chess notation with plain piece names (for example: "your queen jumps to h5 (Qh5+)" or "push your d-pawn to d5").
 5. Keep terminology simple and beginner-friendly: avoid unexplained jargon like "centipawns", "win probability", "eval swing", or "forcing line" — explain the actual threat or positional idea in everyday English.
 6. Keep move sequences short and easy to follow (highlight the key 1–3 moves clearly with spaces after move numbers, like "5. Qh5+ g6 6. Nxg6").
@@ -42,7 +45,7 @@ CRITICAL GROUNDING RULES:
 
 QA_SYSTEM_PROMPT = """You are a warm, beginner-friendly chess coach answering a student's specific follow-up question about the current board position.
 CRITICAL GROUNDING RULES:
-1. Directly answer the student's actual question in plain, encouraging English using "you" and "your".
+1. Directly answer the student's actual question in plain, encouraging English. Respect `VERIFIED_POSITION_CONTEXT.player_color` (if `"white"` or `"black"`): "you" and "your" always refer to the student's color, never the opponent's pieces. If `player_color` is null, use "White" and "Black" cleanly.
 2. Always pair chess moves with plain piece names (e.g., "moving your queen to h5 (Qh5+)" or "pushing your pawn to d5") and keep notation spaced cleanly (e.g., "5. Qh5+", "4... f6").
 3. Avoid engine jargon like "centipawns", "forcing line", or "eval swing". Explain *why* a move helps or hurts in concrete chess terms (safety, defending pieces, attacking, king safety, controlling the center).
 4. Do NOT repeat the game-review card verbatim unless directly asked.
@@ -98,9 +101,13 @@ async def call_openrouter(
     max_tokens: int = 4096,
 ) -> tuple[str | None, str | None, str | None]:
     """Returns (content, used_model, error_notice)."""
-    effective_key = (api_key or "").strip() or settings.openrouter_api_key
+    effective_key = (api_key or "").strip()
     if not effective_key:
-        return None, None, "Add an OpenRouter API key in Settings to enable AI coaching."
+        return (
+            None,
+            None,
+            "No OpenRouter API key set. Add your own key in Settings for free AI coaching (or choose a paid model) — showing Stockfish-only explanation.",
+        )
 
     used_model = (model or "").strip() or settings.openrouter_model
 
@@ -202,10 +209,26 @@ def _format_eval(cp: int | None, mate: int | None) -> str:
     return f"{cp / 100.0:+.2f}"
 
 
-def _build_verified_move_context(move: MoveAnalysis, headers: dict[str, str] | None = None) -> dict[str, Any]:
+def _build_verified_move_context(
+    move: MoveAnalysis,
+    headers: dict[str, str] | None = None,
+    player_color: str | None = None,
+) -> dict[str, Any]:
+    effective_pc = player_color or (move.facts or {}).get("player_color")
+    if effective_pc not in ("white", "black"):
+        effective_pc = None
+    if effective_pc == move.color:
+        perspective = "user"
+    elif effective_pc in ("white", "black"):
+        perspective = "opponent"
+    else:
+        perspective = "neutral"
+
     return {
         "move_number": move.move_number,
         "side_to_move": move.color,
+        "player_color": effective_pc,
+        "perspective": perspective,
         "played_move": move.san,
         "classification": move.classification,
         "eval_before": _format_eval(move.eval_before_cp, move.mate_before),
@@ -293,6 +316,7 @@ async def explain_move(
     move: MoveAnalysis,
     headers: dict[str, str] | None = None,
     *,
+    player_color: str | None = None,
     api_key: str | None = None,
     model: str | None = None,
     referer: str | None = None,
@@ -305,7 +329,7 @@ async def explain_move(
         "learning_moment": "Check opponent forcing moves before committing.",
     }
 
-    context = _build_verified_move_context(move, headers)
+    context = _build_verified_move_context(move, headers, player_color=player_color)
     user_prompt = (
         "Explain this move using ONLY the verified facts below. Return valid JSON.\n\n"
         f"VERIFIED_ENGINE_FACTS:\n{json.dumps(context, indent=2)}"
@@ -414,7 +438,10 @@ async def summarize_game(
         "white_accuracy": review.white_accuracy,
         "black_accuracy": review.black_accuracy,
         "total_moves": len(review.moves),
-        "critical_moments": [_build_verified_move_context(m, review.headers) for m in crit_moves],
+        "critical_moments": [
+            _build_verified_move_context(m, review.headers, player_color=review.player_color)
+            for m in crit_moves
+        ],
     }
 
     content, used_model, notice = await call_openrouter(
@@ -518,6 +545,7 @@ async def ask_coach(
     move_context: dict[str, Any] | None = None,
     history: list[dict[str, str]] | None = None,
     *,
+    player_color: str | None = None,
     precomputed_what_if: dict[str, Any] | None = None,
     api_key: str | None = None,
     model: str | None = None,
@@ -527,9 +555,14 @@ async def ask_coach(
     if precomputed_what_if is not None and precomputed_what_if.get("legal"):
         what_if_data = precomputed_what_if
 
+    effective_pc = player_color or ((move_context or {}).get("facts") or {}).get("player_color")
+    if effective_pc not in ("white", "black"):
+        effective_pc = None
+
     best_move_details = _compute_best_move_details(move_context)
     context_payload = {
         "fen": fen,
+        "player_color": effective_pc,
         "position_move_context": move_context or {},
         "best_move_details": best_move_details,
         "verified_what_if_analysis": what_if_data,

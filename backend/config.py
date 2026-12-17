@@ -19,33 +19,40 @@ PRESET_MODELS = [
     {
         "id": "openrouter/free",
         "label": "OpenRouter Free (Auto)",
+        "tier": "free",
     },
     {
         "id": "google/gemma-4-31b-it:free",
         "label": "Gemma 4 31B (Free)",
+        "tier": "free",
     },
     {
         "id": "meta/muse-ember-1.1",
         "label": "Meta Muse Ember 1.1",
+        "tier": "paid",
     },
     {
         "id": "google/gemini-3.5-flash",
         "label": "Gemini 3.5 Flash",
+        "tier": "paid",
     },
     {
         "id": "openai/gpt-4o-mini",
         "label": "GPT-4o mini",
+        "tier": "paid",
     },
     {
         "id": "anthropic/claude-sonnet-4.6",
         "label": "Claude Sonnet 4.6",
+        "tier": "paid",
     },
 ]
 
 
 class Settings:
     def __init__(self) -> None:
-        self.openrouter_api_key: str = os.getenv("OPENROUTER_API_KEY", "").strip()
+        # Strict BYOK: never load or share a server-wide OpenRouter API key.
+        self.openrouter_api_key: str = ""
         raw_model = os.getenv("OPENROUTER_MODEL", DEFAULT_OPENROUTER_MODEL).strip()
         if not raw_model or raw_model in RETIRED_FREE_MODELS:
             raw_model = DEFAULT_OPENROUTER_MODEL
@@ -71,12 +78,9 @@ class Settings:
         if persist and not ENV_PATH.exists():
             ENV_PATH.touch()
 
-        if openrouter_api_key is not None:
-            cleaned_key = openrouter_api_key.strip()
-            self.openrouter_api_key = cleaned_key
-            os.environ["OPENROUTER_API_KEY"] = cleaned_key
-            if persist:
-                set_key(str(ENV_PATH), "OPENROUTER_API_KEY", cleaned_key)
+        # Ignore openrouter_api_key to enforce strict browser-only BYOK.
+        _ = openrouter_api_key
+        self.openrouter_api_key = ""
 
         if openrouter_model is not None and openrouter_model.strip():
             cleaned_model = openrouter_model.strip()

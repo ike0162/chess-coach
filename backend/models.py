@@ -92,6 +92,7 @@ class ExplainRequest(BaseModel):
     pgn: str | None = None
     move: MoveAnalysis | None = None
     headers: dict[str, str] = Field(default_factory=dict)
+    player_color: Literal["white", "black"] | None = None
     force_refresh: bool = False
 
 
@@ -183,6 +184,7 @@ class AskRequest(BaseModel):
     fen: str
     question: str
     candidate_move: str | None = None
+    player_color: Literal["white", "black"] | None = None
     move_context: dict[str, Any] = Field(default_factory=dict)
     history: list[dict[str, str]] = Field(default_factory=list)
     what_if_precomputed: PrecomputedWhatIfPayload | None = None

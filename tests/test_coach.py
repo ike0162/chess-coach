@@ -59,7 +59,7 @@ def test_explain_move_without_api_key_falls_back_cleanly(monkeypatch):
 
 
 def test_explain_move_calls_openrouter_and_parses_json(monkeypatch):
-    monkeypatch.setattr(settings, "openrouter_api_key", "sk-or-test-key")
+    monkeypatch.setattr(settings, "openrouter_api_key", "")
     monkeypatch.setattr(settings, "openrouter_model", "meta/muse-ember-1.1:free")
 
     captured = {}
@@ -106,7 +106,7 @@ def test_explain_move_calls_openrouter_and_parses_json(monkeypatch):
 
     monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
 
-    exp = asyncio.run(explain_move(_sample_move()))
+    exp = asyncio.run(explain_move(_sample_move(), api_key="sk-or-test-key"))
     assert exp.mode == "llm"
     assert exp.model == "meta/muse-ember-1.1:free"
     assert captured["model"] == "meta/muse-ember-1.1:free"
@@ -117,7 +117,7 @@ def test_explain_move_calls_openrouter_and_parses_json(monkeypatch):
 
 
 def test_explain_move_handles_429_rate_limit(monkeypatch):
-    monkeypatch.setattr(settings, "openrouter_api_key", "sk-or-test-key")
+    monkeypatch.setattr(settings, "openrouter_api_key", "")
     monkeypatch.setattr(settings, "openrouter_model", "meta/muse-ember-1.1:free")
 
     class Fake429:
@@ -140,7 +140,7 @@ def test_explain_move_handles_429_rate_limit(monkeypatch):
             return Fake429()
 
     monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
-    exp = asyncio.run(explain_move(_sample_move()))
+    exp = asyncio.run(explain_move(_sample_move(), api_key="sk-or-test-key"))
     assert exp.mode == "deterministic"
     assert "429" in (exp.notice or "")
 
@@ -169,7 +169,7 @@ def test_ask_coach_runs_what_if_for_mentioned_move(monkeypatch):
 
 
 def test_explain_move_empty_content_with_length_sets_notice(monkeypatch):
-    monkeypatch.setattr(settings, "openrouter_api_key", "sk-or-test-key")
+    monkeypatch.setattr(settings, "openrouter_api_key", "")
     monkeypatch.setattr(settings, "openrouter_model", "meta/muse-ember-1.1:free")
 
     class FakeLengthEmpty:
@@ -199,7 +199,7 @@ def test_explain_move_empty_content_with_length_sets_notice(monkeypatch):
             return FakeLengthEmpty()
 
     monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
-    exp = asyncio.run(explain_move(_sample_move()))
+    exp = asyncio.run(explain_move(_sample_move(), api_key="sk-or-test-key"))
     assert exp.mode == "deterministic"
     assert "length" in (exp.notice or "")
 
@@ -237,7 +237,7 @@ def test_prompts_enforce_beginner_friendly_language_and_spacing():
 
 
 def test_explain_move_404_on_free_model_retries_openrouter_free(monkeypatch):
-    monkeypatch.setattr(settings, "openrouter_api_key", "sk-or-test-key")
+    monkeypatch.setattr(settings, "openrouter_api_key", "")
     monkeypatch.setattr(settings, "openrouter_model", "google/some-retired-model:free")
 
     requested_models = []
@@ -284,14 +284,14 @@ def test_explain_move_404_on_free_model_retries_openrouter_free(monkeypatch):
             )
 
     monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
-    exp = asyncio.run(explain_move(_sample_move()))
+    exp = asyncio.run(explain_move(_sample_move(), api_key="sk-or-test-key"))
     assert requested_models == ["google/some-retired-model:free", "openrouter/free"]
     assert exp.mode == "llm"
     assert exp.model == "openrouter/free"
 
 
 def test_explain_move_404_surfaces_data_policy_detail(monkeypatch):
-    monkeypatch.setattr(settings, "openrouter_api_key", "sk-or-test-key")
+    monkeypatch.setattr(settings, "openrouter_api_key", "")
     monkeypatch.setattr(settings, "openrouter_model", "openrouter/free")
 
     class Fake404:
@@ -314,7 +314,73 @@ def test_explain_move_404_surfaces_data_policy_detail(monkeypatch):
             return Fake404()
 
     monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
-    exp = asyncio.run(explain_move(_sample_move()))
+    exp = asyncio.run(explain_move(_sample_move(), api_key="sk-or-test-key"))
     assert exp.mode == "deterministic"
     assert "data policy" in (exp.notice or "").lower()
     assert "openrouter.ai/settings/privacy" in (exp.notice or "")
+
+
+def test_explain_and_ask_include_player_color_and_opponent_perspective(monkeypatch):
+    monkeypatch.setattr(settings, "openrouter_api_key", "")
+    monkeypatch.setattr(settings, "openrouter_model", "openrouter/free")
+
+    sent_payloads = []
+
+    class FakeResp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "headline": "Black blunders g4",
+                                    "why_it_hurts": "Black leaves their g4 pawn exposed.",
+                                    "what_it_leads_to": "You can capture with fxg4.",
+                                    "what_to_play_instead": "Black needed d5.",
+                                    "learning_moment": "Look for hanging enemy pawns.",
+                                }
+                            )
+                        }
+                    }
+                ]
+            }
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            sent_payloads.append(json)
+            return FakeResp()
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+
+    black_move = _sample_move().model_copy(update={"color": "black", "san": "g4"})
+    exp = asyncio.run(
+        explain_move(black_move, player_color="white", api_key="sk-or-test-key")
+    )
+    assert exp.mode == "llm"
+    user_prompt = sent_payloads[0]["messages"][1]["content"]
+    assert '"player_color": "white"' in user_prompt
+    assert '"perspective": "opponent"' in user_prompt
+
+    asyncio.run(
+        ask_coach(
+            fen=black_move.fen_after,
+            question="Why was g4 bad?",
+            move_context=black_move.model_dump(),
+            player_color="white",
+            api_key="sk-or-test-key",
+        )
+    )
+    ask_ctx_prompt = sent_payloads[1]["messages"][1]["content"]
+    assert '"player_color": "white"' in ask_ctx_prompt

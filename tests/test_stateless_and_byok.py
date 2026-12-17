@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import chess
 import httpx
 from fastapi.testclient import TestClient
@@ -256,6 +257,60 @@ def test_byok_headers_override_key_and_model_without_mutating_settings(monkeypat
 
     assert settings.openrouter_api_key == ""
     assert settings.openrouter_model == "meta/muse-ember-1.1:free"
+
+
+def test_strict_byok_ignores_server_env_key(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-env-should-not-be-used")
+    monkeypatch.setattr(settings, "openrouter_api_key", "sk-or-server-should-not-be-used")
+    monkeypatch.setattr(store, "db_path", tmp_path / "strict_byok.db")
+    store._init_db()
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("OpenRouter HTTP client must not be called without a user BYOK key")
+
+    monkeypatch.setattr(httpx, "AsyncClient", fail_if_called)
+
+    with TestClient(app) as client:
+        h = client.get("/api/health")
+        assert h.status_code == 200
+        assert h.json()["openrouter_configured"] is False
+        assert h.json()["byok_only"] is True
+
+        s = client.get("/api/settings")
+        assert s.status_code == 200
+        assert s.json()["openrouter_configured"] is False
+        assert s.json()["byok_only"] is True
+
+        post_s = client.post(
+            "/api/settings",
+            json={"openrouter_api_key": "sk-or-attempted-server-save", "stockfish_depth": 16},
+        )
+        assert post_s.status_code == 200
+        assert post_s.json()["openrouter_configured"] is False
+        assert settings.openrouter_api_key == ""
+
+        fen = chess.STARTING_FEN
+        wi = client.post(
+            "/api/what-if",
+            json={
+                "fen": fen,
+                "candidate_move": "e4",
+                "precomputed_before": [{"cp": 25, "mate": None, "pv": ["e2e4"]}],
+                "precomputed_after": {"cp": 25, "mate": None, "pv": ["e7e5"]},
+            },
+        )
+        assert wi.status_code == 200
+        assert wi.json()["mode"] == "deterministic"
+
+        ask = client.post(
+            "/api/ask",
+            json={
+                "fen": fen,
+                "question": "Why play e4?",
+            },
+        )
+        assert ask.status_code == 200
+        assert ask.json()["mode"] == "deterministic"
 
 
 def test_wasm_vendor_assets_served_with_correct_mime_and_cache():

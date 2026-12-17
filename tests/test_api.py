@@ -163,29 +163,56 @@ def test_frontend_route_and_static_assets():
 
         assert client.get("/static/sounds.js?v=3").status_code == 200
         assert client.get("/static/chess_rules.js?v=3").status_code == 200
-        lr_resp = client.get("/static/layout_resizer.js?v=4")
-        assert lr_resp.status_code == 200
-        assert "no-store" in lr_resp.headers.get("cache-control", "")
+        ru_resp = client.get("/static/review_ui.js?v=1")
+        assert ru_resp.status_code == 200
+        assert "no-store" in ru_resp.headers.get("cache-control", "")
+        assert client.get("/static/layout_resizer.js").status_code == 404
 
         for hid in (
             "brand-home-link",
-            "resizer-chat-dock",
-            "resizer-left-col",
-            "resizer-right-col",
-            "resizer-board",
-            "resizer-eval-chart",
-            "resizer-feed-card",
-            "btn-reset-layout",
+            "chessboard",
+            "studio-main",
+            "empty-view",
+            "summary-view",
+            "review-view",
+            "tab-moments",
+            "tab-moves",
+            "tab-report",
+            "ai-panel",
+            "ai-tab-chat",
+            "ai-tab-deep",
+            "chat-thread",
+            "chat-input",
+            "ai-nokey",
+            "games-modal",
+            "pgn-modal",
+            "recent-modal",
+            "settings-modal",
         ):
             assert hid in resp.text, f"Missing element {hid} in index.html"
 
-        for removed_id in ("open-benchmark-btn", "benchmark-modal", "setting-engine-mode"):
+        for removed_id in (
+            "open-benchmark-btn",
+            "benchmark-modal",
+            "setting-engine-mode",
+            "resizer-chat-dock",
+            "btn-reset-layout",
+            "proto-switcher",
+        ):
             assert removed_id not in resp.text, f"Unexpected removed element {removed_id}"
 
         redir = client.get("/proto/2", follow_redirects=False)
         assert redir.status_code in (302, 307)
         assert redir.headers.get("location") == "/"
 
-        assert client.get("/proto/1").status_code == 404
-        assert client.get("/proto/3").status_code == 404
-        assert client.get("/legacy").status_code == 404
+        for gone in (
+            "/proto/1",
+            "/proto/3",
+            "/legacy",
+            "/prototypes",
+            "/prototypes/1",
+            "/prototypes/2",
+            "/prototypes/3",
+            "/prototypes/4",
+        ):
+            assert client.get(gone).status_code == 404, f"Expected 404 for {gone}"

@@ -203,3 +203,100 @@ def test_skewer_refutation_extract_move_facts():
         "skewer" in issue and "king on e4" in issue and "pawn on b4" in issue
         for issue in facts["played_move_issues"]
     )
+
+
+def _club_italian_before_g4() -> chess.Board:
+    b = chess.Board()
+    for san in (
+        "e4", "e5", "Nf3", "Nc6", "Bc4", "Bc5", "Nc3", "Nf6", "d3", "d6",
+        "Bg5", "h6", "Bh4", "g5", "Bg3", "Bg4", "h3", "Bh5", "O-O", "Nd4",
+        "Na4", "Nxf3+", "gxf3", "Bb6", "Nxb6", "axb6", "c3", "Qd7", "Kg2",
+        "O-O-O", "Qe2", "Rhg8", "d4",
+    ):
+        b.push_san(san)
+    return b
+
+
+def test_perspective_opponent_blunder_does_not_say_your_pawn():
+    board_before = _club_italian_before_g4()
+    played = board_before.parse_san("g4")
+    best = board_before.parse_san("d5")
+    facts = extract_move_facts(
+        board_before=board_before,
+        played_move=played,
+        best_move=best,
+        best_line_uci=["d6d5", "e4d5"],
+        refutation_line_uci=["f3g4", "f6g4", "h3g4", "h5g4"],
+        eval_before_cp=20,
+        eval_after_cp=190,
+        mate_before=None,
+        mate_after=None,
+        win_prob_loss=18.0,
+        classification="Blunder",
+        player_color="white",
+    )
+    assert facts["perspective"] == "opponent"
+    assert facts["perspective_version"] == 2
+    assert facts["move_description"].startswith("Black plays g4")
+    assert all("your pawn" not in issue.lower() for issue in facts["played_move_issues"])
+    assert any("their pawn" in issue.lower() for issue in facts["played_move_issues"])
+
+    det = facts["deterministic_explanation"]
+    assert "Black plays g4" in det["why_it_hurts"]
+    assert "your pawn" not in det["why_it_hurts"].lower()
+    assert "their pawn" in det["why_it_hurts"].lower()
+    assert "you can punish this with:" in det["what_it_leads_to"].lower()
+    assert "Black's best move was d5" in det["what_to_play_instead"]
+
+
+def test_perspective_user_blunder_uses_you_and_your():
+    board = chess.Board("r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4")
+    played = chess.Move.from_uci("f3e5")
+    best = chess.Move.from_uci("d2d3")
+    facts = extract_move_facts(
+        board_before=board,
+        played_move=played,
+        best_move=best,
+        best_line_uci=["d2d3", "f8c5"],
+        refutation_line_uci=["c6e5", "d2d4", "e5c4"],
+        eval_before_cp=20,
+        eval_after_cp=-220,
+        mate_before=None,
+        mate_after=None,
+        win_prob_loss=22.5,
+        classification="Blunder",
+        player_color="white",
+    )
+    assert facts["perspective"] == "user"
+    assert facts["move_description"].startswith("You play Nxe5")
+    det = facts["deterministic_explanation"]
+    assert det["why_it_hurts"].startswith("You play Nxe5")
+    assert "Your opponent can reply with:" in det["what_it_leads_to"]
+    assert det["what_to_play_instead"].startswith("Play d3")
+
+
+def test_perspective_neutral_uses_third_person():
+    board_before = _club_italian_before_g4()
+    played = board_before.parse_san("g4")
+    best = board_before.parse_san("d5")
+    facts = extract_move_facts(
+        board_before=board_before,
+        played_move=played,
+        best_move=best,
+        best_line_uci=["d6d5", "e4d5"],
+        refutation_line_uci=["f3g4", "f6g4"],
+        eval_before_cp=20,
+        eval_after_cp=190,
+        mate_before=None,
+        mate_after=None,
+        win_prob_loss=18.0,
+        classification="Blunder",
+        player_color=None,
+    )
+    assert facts["perspective"] == "neutral"
+    assert all("your " not in issue.lower() for issue in facts["played_move_issues"])
+    det = facts["deterministic_explanation"]
+    assert "your " not in det["why_it_hurts"].lower()
+    assert "you " not in det["what_it_leads_to"].lower()
+    assert det["what_it_leads_to"].startswith("White can reply with:")
+    assert "Best was d5" in det["what_to_play_instead"]

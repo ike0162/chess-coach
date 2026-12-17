@@ -97,7 +97,8 @@ async def health() -> dict[str, Any]:
         "engine": "browser_wasm",
         "browser_wasm_supported": True,
         "vercel_mode": bool(os.getenv("VERCEL")),
-        "openrouter_configured": bool(settings.openrouter_api_key),
+        "openrouter_configured": False,
+        "byok_only": True,
         "openrouter_model": settings.openrouter_model,
         "preset_models": PRESET_MODELS,
         "stockfish_depth": settings.stockfish_depth,
@@ -135,6 +136,9 @@ async def get_cached_review(game_hash: str) -> dict[str, Any]:
     cached = store.get_review(game_hash)
     if cached is None:
         raise HTTPException(status_code=404, detail="Analyzed game not found in cache.")
+    moves = cached.get("moves") or []
+    if moves and (moves[0].get("facts") or {}).get("perspective_version") != 2:
+        raise HTTPException(status_code=404, detail="Cached review expired; please re-analyze.")
     return cached
 
 
@@ -230,25 +234,9 @@ async def detect_move_endpoint(req: DetectMoveRequest) -> dict[str, Any]:
 @app.post("/api/explain", response_model=ExplainResponse)
 async def explain_move_endpoint(req: ExplainRequest, request: Request) -> ExplainResponse:
     byok_key, byok_model, referer = _extract_byok(request)
-    effective_key = byok_key or settings.openrouter_api_key
-    active_model = byok_model or settings.openrouter_model
-    cache_model_key = f"{active_model}|v2"
-    if not req.force_refresh and not byok_key and effective_key:
-        cached = store.get_explanation(req.game_hash, req.ply, cache_model_key)
-        if cached is not None:
-            exp = CoachExplanation(**cached)
-            facts = req.move.facts if req.move else {}
-            if not facts:
-                review_data = store.get_review(req.game_hash)
-                if review_data:
-                    for m in review_data.get("moves", []):
-                        if m["ply"] == req.ply:
-                            facts = m.get("facts", {})
-                            break
-            return ExplainResponse(ply=req.ply, explanation=exp, facts=facts)
-
     target_move = req.move
     headers = req.headers
+    review_data: dict[str, Any] | None = None
     if target_move is None:
         review_data = store.get_review(req.game_hash)
         if review_data is None:
@@ -263,18 +251,15 @@ async def explain_move_endpoint(req: ExplainRequest, request: Request) -> Explai
     if target_move is None:
         raise HTTPException(status_code=404, detail=f"Move ply {req.ply} not found.")
 
+    effective_player_color = req.player_color or (review_data.get("player_color") if review_data else None)
     explanation = await explain_move(
         target_move,
         headers=headers,
+        player_color=effective_player_color,
         api_key=byok_key,
         model=byok_model,
         referer=referer,
     )
-    if explanation.mode == "llm" and not byok_key:
-        try:
-            store.save_explanation(req.game_hash, req.ply, cache_model_key, explanation.model_dump())
-        except Exception:
-            pass
 
     return ExplainResponse(
         ply=req.ply,
@@ -286,14 +271,6 @@ async def explain_move_endpoint(req: ExplainRequest, request: Request) -> Explai
 @app.post("/api/summary", response_model=GameSummary)
 async def summarize_game_endpoint(req: SummaryRequest, request: Request) -> GameSummary:
     byok_key, byok_model, referer = _extract_byok(request)
-    effective_key = byok_key or settings.openrouter_api_key
-    active_model = byok_model or settings.openrouter_model
-    cache_model_key = f"{active_model}|v2"
-    if not req.force_refresh and not byok_key and effective_key:
-        cached = store.get_summary(req.game_hash, cache_model_key)
-        if cached is not None:
-            return GameSummary(**cached)
-
     review = req.review
     if review is None:
         review_data = store.get_review(req.game_hash)
@@ -301,18 +278,12 @@ async def summarize_game_endpoint(req: SummaryRequest, request: Request) -> Game
             raise HTTPException(status_code=404, detail="Analyzed game not found in cache.")
         review = GameReview(**review_data)
 
-    summary = await summarize_game(
+    return await summarize_game(
         review,
         api_key=byok_key,
         model=byok_model,
         referer=referer,
     )
-    if summary.mode == "llm" and not byok_key:
-        try:
-            store.save_summary(req.game_hash, cache_model_key, summary.model_dump())
-        except Exception:
-            pass
-    return summary
 
 
 @app.post("/api/what-if", response_model=WhatIfResponse)
@@ -362,6 +333,7 @@ async def what_if_endpoint(req: WhatIfRequest, request: Request) -> WhatIfRespon
 async def ask_coach_endpoint(req: AskRequest, request: Request) -> AskResponse:
     byok_key, byok_model, referer = _extract_byok(request)
     move_ctx = dict(req.move_context or {})
+    review_data: dict[str, Any] | None = None
     if not move_ctx and req.game_hash and req.ply:
         review_data = store.get_review(req.game_hash)
         if review_data:
@@ -369,6 +341,12 @@ async def ask_coach_endpoint(req: AskRequest, request: Request) -> AskResponse:
                 if m["ply"] == req.ply:
                     move_ctx = m
                     break
+
+    effective_player_color = (
+        req.player_color
+        or (review_data.get("player_color") if review_data else None)
+        or (move_ctx.get("facts") or {}).get("player_color")
+    )
 
     precomputed_what_if: dict[str, Any] | None = None
     if req.what_if_precomputed is not None:
@@ -385,6 +363,7 @@ async def ask_coach_endpoint(req: AskRequest, request: Request) -> AskResponse:
         candidate_move=req.candidate_move,
         move_context=move_ctx,
         history=req.history,
+        player_color=effective_player_color,
         precomputed_what_if=precomputed_what_if,
         api_key=byok_key,
         model=byok_model,
@@ -402,7 +381,8 @@ async def ask_coach_endpoint(req: AskRequest, request: Request) -> AskResponse:
 @app.get("/api/settings")
 async def get_settings() -> dict[str, Any]:
     return {
-        "openrouter_configured": bool(settings.openrouter_api_key),
+        "openrouter_configured": False,
+        "byok_only": True,
         "openrouter_model": settings.openrouter_model,
         "preset_models": PRESET_MODELS,
         "stockfish_depth": settings.stockfish_depth,
@@ -412,7 +392,6 @@ async def get_settings() -> dict[str, Any]:
 @app.post("/api/settings")
 async def update_settings(req: SettingsUpdate) -> dict[str, Any]:
     settings.update(
-        openrouter_api_key=req.openrouter_api_key,
         openrouter_model=req.openrouter_model,
         stockfish_depth=req.stockfish_depth,
         persist=True,

@@ -24,43 +24,29 @@ import {
   toggleSound,
 } from "/static/sounds.js?v=3";
 
-const USER_SETTINGS_KEY = "cc_user_settings_v1";
-const DEFAULT_OPENROUTER_MODEL = "openrouter/free";
-const RETIRED_FREE_MODELS = new Set([
-  "meta/muse-ember-1.1:free",
-  "deepseek/deepseek-chat-v3-0324:free",
-]);
-const DEFAULT_USER_SETTINGS = {
-  openrouter_api_key: "",
-  openrouter_model: DEFAULT_OPENROUTER_MODEL,
-  stockfish_depth: 16,
-  wasm_workers: "auto",
-};
+import {
+  DEFAULT_OPENROUTER_MODEL,
+  clearSavedChessProfile,
+  findMatchingSavedUsernameInPgn,
+  formatPlatformLabel,
+  getSavedChessProfile,
+  getUserSettings,
+  matchesSavedUser,
+  normalizePlatform,
+  resolveCanonicalUsername,
+  resolveSavedPlayerColor,
+  saveChessProfile,
+  saveUserSettings,
+  shouldAutoFillUsernameOnPlatformSwitch,
+} from "/static/user_profile.js?v=1";
 
-export function getUserSettings() {
-  try {
-    const raw = localStorage.getItem(USER_SETTINGS_KEY);
-    if (!raw) return { ...DEFAULT_USER_SETTINGS };
-    const parsed = JSON.parse(raw);
-    const merged = { ...DEFAULT_USER_SETTINGS, ...(parsed || {}) };
-    if (RETIRED_FREE_MODELS.has((merged.openrouter_model || "").trim())) {
-      merged.openrouter_model = DEFAULT_OPENROUTER_MODEL;
-      localStorage.setItem(USER_SETTINGS_KEY, JSON.stringify(merged));
-    }
-    return merged;
-  } catch (_) {
-    return { ...DEFAULT_USER_SETTINGS };
-  }
-}
-
-export function saveUserSettings(patch) {
-  const next = { ...getUserSettings(), ...(patch || {}) };
-  try {
-    localStorage.setItem(USER_SETTINGS_KEY, JSON.stringify(next));
-  } catch (_) {
-    // ignore storage quota errors
-  }
-  return next;
+function escapeHtml(text) {
+  return String(text || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 export const BOT_TIERS = [
@@ -795,6 +781,12 @@ export class ChesscomSession {
 
   applyReview(review, initialPly = null) {
     this._stopAutoPlay();
+    if (!review.player_color && review.headers) {
+      const inferredColor = resolveSavedPlayerColor(review.headers);
+      if (inferredColor) {
+        review.player_color = inferredColor;
+      }
+    }
     this.review = review;
     this.explanations.clear();
     this.summary = null;
@@ -898,6 +890,10 @@ export class ChesscomSession {
 
     const cached = bypassCache ? null : await getCachedReview(posData.game_hash);
     if (cached) {
+      const effectiveReview =
+        posData.player_color && cached.player_color !== posData.player_color
+          ? { ...cached, player_color: posData.player_color }
+          : cached;
       this.lastAnalysisTiming = {
         mode: "browser",
         workers: workerCount,
@@ -908,13 +904,13 @@ export class ChesscomSession {
         bookSkips: 0,
         forcedSkips: 0,
         depth: posData.depth,
-        moves: cached.moves?.length || 0,
+        moves: effectiveReview.moves?.length || 0,
         cached: true,
         refining: false,
       };
       this.onProgress({ active: false, pct: 100 });
-      if (applyToUi) this.applyReview(cached);
-      return cached;
+      if (applyToUi) this.applyReview(effectiveReview);
+      return effectiveReview;
     }
 
     const fens = posData.fens || [];
@@ -991,6 +987,7 @@ export class ChesscomSession {
       body: JSON.stringify({
         pgn,
         player_username: playerUsername || null,
+        player_color: posData.player_color || null,
         depth: posData.depth,
         bypass_cache: true,
         include_pass2_plan: true,
@@ -1106,6 +1103,7 @@ export class ChesscomSession {
         body: JSON.stringify({
           pgn,
           player_username: playerUsername || null,
+          player_color: posData.player_color || null,
           depth: posData.depth,
           bypass_cache: bypassCache,
           include_pass2_plan: false,
@@ -1125,6 +1123,7 @@ export class ChesscomSession {
         body: JSON.stringify({
           pgn,
           player_username: playerUsername || null,
+          player_color: posData.player_color || null,
           depth: posData.depth,
           bypass_cache: false,
           include_pass2_plan: false,
@@ -1733,7 +1732,7 @@ export class ChesscomSession {
       this.onUpdate("explanation");
       return this.explanations.get(move.ply);
     }
-    const modelKey = this.getEffectiveModel();
+    const modelKey = `${this.getEffectiveModel()}|pc=${this.review.player_color || "none"}|v2`;
     const cachedIdb = await getCachedExplanation(this.review.game_hash, move.ply, modelKey);
     if (cachedIdb) {
       this.explanations.set(move.ply, cachedIdb);
@@ -1743,6 +1742,24 @@ export class ChesscomSession {
       return cachedIdb;
     }
     const det = move.facts?.deterministic_explanation;
+    const hasUserKey = Boolean(getUserSettings().openrouter_api_key);
+    if (!hasUserKey && det) {
+      const localRes = {
+        ply: move.ply,
+        explanation: {
+          ...det,
+          mode: "deterministic",
+          model: null,
+          notice: null,
+        },
+        facts: move.facts || {},
+      };
+      this.explanations.set(move.ply, localRes);
+      if (this.ply === move.ply) {
+        this.onUpdate("explanation");
+      }
+      return localRes;
+    }
     if (det) {
       this.onUpdate("explanation_loading");
     }
@@ -1754,6 +1771,7 @@ export class ChesscomSession {
           ply: move.ply,
           move,
           headers: this.review.headers || {},
+          player_color: this.review.player_color || null,
         }),
       });
       this.explanations.set(move.ply, res);
@@ -1871,6 +1889,7 @@ export class ChesscomSession {
         ply: this.sandbox || this.retry ? null : this.ply || null,
         fen,
         question,
+        player_color: this.review?.player_color || null,
         move_context: move || {},
         history: this.chatHistory,
         what_if_precomputed: whatIfPrecomputed,
@@ -1980,7 +1999,7 @@ export class ChesscomSession {
   }
 }
 
-export function bindSharedModals(session, { onAfterTheme } = {}) {
+export function bindSharedModals(session, { onAfterTheme, onProfileChange } = {}) {
   const openModal = (m) => m?.classList.remove("hidden");
   const closeModals = () => document.querySelectorAll(".modal").forEach((m) => m.classList.add("hidden"));
 
@@ -2020,17 +2039,91 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
     });
   }
 
-  // Chess.com / Lichess Fetch
+  // Chess.com / Lichess Fetch & Saved Username Memory
   const platformSelect = document.getElementById("platform-select");
   const usernameInput = document.getElementById("username-input");
   const fetchBtn = document.getElementById("fetch-games-btn");
   const gamesModal = document.getElementById("games-modal");
   const gamesModalTitle = document.getElementById("games-modal-title");
+  const gamesModalProfileBar = document.getElementById("games-modal-profile-bar");
   const gamesList = document.getElementById("games-list");
 
-  async function doFetchGames() {
-    const platform = platformSelect?.value || "chesscom";
-    const username = (usernameInput?.value || "").trim();
+  const initProfile = getSavedChessProfile();
+  let lastSelectedPlatform = normalizePlatform(platformSelect?.value || initProfile.platform);
+
+  function syncTopbarSavedState(profile = getSavedChessProfile()) {
+    const plat = normalizePlatform(platformSelect?.value || profile.platform);
+    const savedForPlat = profile.usernames?.[plat] || "";
+    const currentVal = (usernameInput?.value || "").trim();
+    const isSaved = Boolean(
+      savedForPlat && currentVal && currentVal.toLowerCase() === savedForPlat.toLowerCase()
+    );
+    usernameInput?.classList.toggle("is-saved-user", isSaved);
+    if (usernameInput) {
+      usernameInput.title = isSaved
+        ? `Saved as your ${formatPlatformLabel(plat)} username (reused automatically)`
+        : "Enter your Chess.com or Lichess username";
+    }
+  }
+
+  function syncProfileUi({ overwriteInputs = false } = {}) {
+    const profile = getSavedChessProfile();
+    if (overwriteInputs) {
+      if (platformSelect) {
+        platformSelect.value = profile.platform;
+        lastSelectedPlatform = profile.platform;
+      }
+      if (usernameInput) {
+        usernameInput.value = profile.usernames?.[profile.platform] || profile.username || "";
+      }
+    }
+    syncTopbarSavedState(profile);
+    if (onProfileChange) onProfileChange(profile);
+    return profile;
+  }
+
+  if (platformSelect) {
+    platformSelect.value = initProfile.platform;
+    lastSelectedPlatform = initProfile.platform;
+  }
+  if (usernameInput) {
+    usernameInput.value = initProfile.usernames?.[initProfile.platform] || initProfile.username || "";
+  }
+  syncTopbarSavedState(initProfile);
+
+  platformSelect?.addEventListener("change", () => {
+    const nextPlat = normalizePlatform(platformSelect.value);
+    const swap = shouldAutoFillUsernameOnPlatformSwitch(
+      usernameInput?.value || "",
+      lastSelectedPlatform,
+      nextPlat,
+      getSavedChessProfile()
+    );
+    if (swap.shouldReplace && usernameInput) {
+      usernameInput.value = swap.nextValue;
+    }
+    lastSelectedPlatform = nextPlat;
+    syncTopbarSavedState();
+  });
+
+  usernameInput?.addEventListener("input", () => {
+    syncTopbarSavedState();
+  });
+
+  async function doFetchGames({ platformOverride = null, usernameOverride = null } = {}) {
+    const platform = normalizePlatform(platformOverride || platformSelect?.value || "chesscom");
+    if (platformSelect && platformSelect.value !== platform) {
+      platformSelect.value = platform;
+      lastSelectedPlatform = platform;
+    }
+    if (usernameOverride !== null && usernameOverride !== undefined && usernameInput) {
+      usernameInput.value = String(usernameOverride).trim();
+    }
+    const username = String(
+      usernameOverride !== null && usernameOverride !== undefined
+        ? usernameOverride
+        : usernameInput?.value || ""
+    ).trim();
     if (!username) {
       alert("Enter a Chess.com or Lichess username first.");
       return;
@@ -2041,29 +2134,70 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
     }
     try {
       const data = await apiJson(`/api/games/${platform}/${encodeURIComponent(username)}?limit=20`);
-      if (gamesModalTitle) {
-        gamesModalTitle.textContent = `${platform === "chesscom" ? "Chess.com" : "Lichess"} games for ${username}`;
+      const games = data.games || [];
+      const canonicalUsername = resolveCanonicalUsername(username, games);
+      if (games.length > 0) {
+        if (usernameInput) usernameInput.value = canonicalUsername;
+        const existingProfile = getSavedChessProfile();
+        if (!existingProfile.usernames?.[platform]) {
+          saveChessProfile(platform, canonicalUsername);
+          syncProfileUi();
+        } else {
+          syncTopbarSavedState(existingProfile);
+        }
       }
+
+      const currentProfile = getSavedChessProfile();
+      const savedForPlat = currentProfile.usernames?.[platform] || "";
+      const isAlreadySaved = Boolean(
+        savedForPlat && savedForPlat.toLowerCase() === canonicalUsername.toLowerCase()
+      );
+
+      if (gamesModalTitle) {
+        gamesModalTitle.textContent = `${formatPlatformLabel(platform)} games for ${canonicalUsername}`;
+      }
+      if (gamesModalProfileBar) {
+        if (isAlreadySaved) {
+          gamesModalProfileBar.classList.remove("hidden");
+          gamesModalProfileBar.classList.add("is-saved");
+          gamesModalProfileBar.textContent = `✓ Saved as your ${formatPlatformLabel(platform)} username for reuse`;
+        } else if (games.length > 0) {
+          gamesModalProfileBar.classList.remove("hidden", "is-saved");
+          gamesModalProfileBar.textContent = `Click any game to review it and save ${canonicalUsername} as your ${formatPlatformLabel(platform)} username.`;
+        } else {
+          gamesModalProfileBar.classList.add("hidden");
+          gamesModalProfileBar.classList.remove("is-saved");
+        }
+      }
+
       if (gamesList) {
         gamesList.innerHTML = "";
-        if (!data.games?.length) {
-          gamesList.innerHTML = `<p class="muted">No standard games found for ${username}.</p>`;
+        if (!games.length) {
+          gamesList.innerHTML = `<p class="muted">No standard games found for ${escapeHtml(canonicalUsername)}.</p>`;
         } else {
-          data.games.forEach((g) => {
+          games.forEach((g) => {
             const item = document.createElement("div");
             item.className = "game-item";
-            const wElo = g.white_elo ? ` (${g.white_elo})` : "";
-            const bElo = g.black_elo ? ` (${g.black_elo})` : "";
+            const wElo = g.white_elo ? ` (${escapeHtml(g.white_elo)})` : "";
+            const bElo = g.black_elo ? ` (${escapeHtml(g.black_elo)})` : "";
+            const wYou = matchesSavedUser(g.white, currentProfile)
+              ? ` <span class="cc-you-pill">You</span>`
+              : "";
+            const bYou = matchesSavedUser(g.black, currentProfile)
+              ? ` <span class="cc-you-pill">You</span>`
+              : "";
             item.innerHTML = `
               <div>
-                <div class="game-item-title">${g.white}${wElo} vs ${g.black}${bElo}</div>
-                <div class="game-item-sub">${g.result} • ${g.time_control || "standard"} • ${g.opening || "Opening"} • ${g.date}</div>
+                <div class="game-item-title">${escapeHtml(g.white)}${wYou}${wElo} vs ${escapeHtml(g.black)}${bYou}${bElo}</div>
+                <div class="game-item-sub">${escapeHtml(g.result)} • ${escapeHtml(g.time_control || "standard")} • ${escapeHtml(g.opening || "Opening")} • ${escapeHtml(g.date)}</div>
               </div>
               <button class="cc-btn cc-btn-xs cc-btn-green">Review</button>
             `;
             item.addEventListener("click", () => {
+              saveChessProfile(platform, canonicalUsername);
+              syncProfileUi({ overwriteInputs: true });
               closeModals();
-              session.analyzePgn(g.pgn, username).catch((e) => alert(e.message));
+              session.analyzePgn(g.pgn, canonicalUsername).catch((e) => alert(e.message));
             });
             gamesList.appendChild(item);
           });
@@ -2080,7 +2214,7 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
     }
   }
 
-  fetchBtn?.addEventListener("click", doFetchGames);
+  fetchBtn?.addEventListener("click", () => doFetchGames());
   usernameInput?.addEventListener("keydown", (e) => {
     if (e.key === "Enter") doFetchGames();
   });
@@ -2103,8 +2237,9 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
   pgnAnalyzeBtn?.addEventListener("click", () => {
     const pgn = (pgnTextarea?.value || "").trim();
     if (!pgn) return;
+    const matchedUser = findMatchingSavedUsernameInPgn(pgn);
     closeModals();
-    session.analyzePgn(pgn).catch((e) => alert(e.message));
+    session.analyzePgn(pgn, matchedUser).catch((e) => alert(e.message));
   });
 
   // Recent / Cached Reviews modal
@@ -2133,13 +2268,20 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
         recentList.innerHTML = `<p class="muted">No analyzed games cached yet. Load a sample game or fetch from Chess.com!</p>`;
         return;
       }
+      const savedProfile = getSavedChessProfile();
       merged.slice(0, 20).forEach((r) => {
         const item = document.createElement("div");
         item.className = "game-item";
+        const wYou = matchesSavedUser(r.white, savedProfile)
+          ? ` <span class="cc-you-pill">You</span>`
+          : "";
+        const bYou = matchesSavedUser(r.black, savedProfile)
+          ? ` <span class="cc-you-pill">You</span>`
+          : "";
         item.innerHTML = `
           <div>
-            <div class="game-item-title">${r.white} (${r.white_accuracy}%) vs ${r.black} (${r.black_accuracy}%)</div>
-            <div class="game-item-sub">${r.result} • ${r.move_count} plies • ${r.opening || "Chess Game"}</div>
+            <div class="game-item-title">${escapeHtml(r.white)}${wYou} (${escapeHtml(r.white_accuracy)}%) vs ${escapeHtml(r.black)}${bYou} (${escapeHtml(r.black_accuracy)}%)</div>
+            <div class="game-item-sub">${escapeHtml(r.result)} • ${escapeHtml(r.move_count)} plies • ${escapeHtml(r.opening || "Chess Game")}</div>
           </div>
           <button class="cc-btn cc-btn-xs cc-btn-green">Open</button>
         `;
@@ -2161,7 +2303,7 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
         recentList.appendChild(item);
       });
     } catch (err) {
-      recentList.innerHTML = `<p class="muted">${err.message}</p>`;
+      recentList.innerHTML = `<p class="muted">${escapeHtml(err.message)}</p>`;
     }
   });
 
@@ -2169,6 +2311,10 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
   const openSettingsBtn = document.getElementById("open-settings-btn");
   const settingsModal = document.getElementById("settings-modal");
   const settingsForm = document.getElementById("settings-form");
+  const settingChessPlatform = document.getElementById("setting-chess-platform");
+  const settingChessUsername = document.getElementById("setting-chess-username");
+  const btnClearChessUsername = document.getElementById("btn-clear-chess-username");
+  const settingChessStatus = document.getElementById("setting-chess-status");
   const settingApiKey = document.getElementById("setting-api-key");
   const btnClearApiKey = document.getElementById("btn-clear-api-key");
   const settingKeyStatus = document.getElementById("setting-key-status");
@@ -2179,6 +2325,22 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
   const settingDepth = document.getElementById("setting-depth");
   const settingDepthVal = document.getElementById("setting-depth-val");
 
+  let settingsLastPlatform = "chesscom";
+
+  function renderSettingChessStatus(platform, value, profile = getSavedChessProfile()) {
+    const norm = normalizePlatform(platform);
+    const label = formatPlatformLabel(norm);
+    const savedForPlat = profile.usernames?.[norm] || "";
+    const trimmed = String(value || "").trim();
+    if (savedForPlat && trimmed.toLowerCase() === savedForPlat.toLowerCase()) {
+      return `Saved as your ${label} username — reused automatically for future games.`;
+    }
+    if (trimmed) {
+      return `Click Save Settings to save ${trimmed} as your ${label} username.`;
+    }
+    return `No ${label} username saved yet. Checking a game automatically saves it.`;
+  }
+
   async function openSettingsModal() {
     let s = { openrouter_configured: false, openrouter_model: DEFAULT_OPENROUTER_MODEL, stockfish_depth: 16, preset_models: [] };
     try {
@@ -2187,17 +2349,31 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
       // ignore if offline
     }
     const us = getUserSettings();
+    const profile = getSavedChessProfile();
+
+    if (settingChessPlatform) {
+      settingChessPlatform.value = profile.platform;
+    }
+    settingsLastPlatform = profile.platform;
+    if (settingChessUsername) {
+      settingChessUsername.value = profile.usernames?.[profile.platform] || profile.username || "";
+    }
+    if (settingChessStatus) {
+      settingChessStatus.textContent = renderSettingChessStatus(
+        profile.platform,
+        settingChessUsername?.value || "",
+        profile
+      );
+    }
 
     if (settingApiKey) {
       settingApiKey.value = us.openrouter_api_key || "";
     }
     if (settingKeyStatus) {
       if (us.openrouter_api_key) {
-        settingKeyStatus.textContent = "Using your browser-saved OpenRouter key (private to this browser).";
-      } else if (s.openrouter_configured) {
-        settingKeyStatus.textContent = "No browser key set — using server default OpenRouter key.";
+        settingKeyStatus.textContent = "Key saved privately in this browser — AI requests use your own OpenRouter key.";
       } else {
-        settingKeyStatus.textContent = "No OpenRouter API key set (using engine-verified coaching mode).";
+        settingKeyStatus.textContent = "No key saved — currently in Stockfish-only mode. Paste a free or paid OpenRouter key above to enable AI coaching.";
       }
     }
 
@@ -2225,6 +2401,44 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
   }
 
   openSettingsBtn?.addEventListener("click", openSettingsModal);
+  settingChessPlatform?.addEventListener("change", () => {
+    const profile = getSavedChessProfile();
+    const nextPlat = normalizePlatform(settingChessPlatform.value);
+    const swap = shouldAutoFillUsernameOnPlatformSwitch(
+      settingChessUsername?.value || "",
+      settingsLastPlatform,
+      nextPlat,
+      profile
+    );
+    if (swap.shouldReplace && settingChessUsername) {
+      settingChessUsername.value = swap.nextValue;
+    }
+    settingsLastPlatform = nextPlat;
+    if (settingChessStatus) {
+      settingChessStatus.textContent = renderSettingChessStatus(
+        nextPlat,
+        settingChessUsername?.value || "",
+        profile
+      );
+    }
+  });
+  settingChessUsername?.addEventListener("input", () => {
+    if (settingChessStatus) {
+      settingChessStatus.textContent = renderSettingChessStatus(
+        settingChessPlatform?.value || "chesscom",
+        settingChessUsername.value
+      );
+    }
+  });
+  btnClearChessUsername?.addEventListener("click", () => {
+    const plat = normalizePlatform(settingChessPlatform?.value || "chesscom");
+    const updatedProfile = clearSavedChessProfile(plat);
+    if (settingChessUsername) settingChessUsername.value = "";
+    if (settingChessStatus) {
+      settingChessStatus.textContent = renderSettingChessStatus(plat, "", updatedProfile);
+    }
+    syncProfileUi({ overwriteInputs: true });
+  });
   settingModelSelect?.addEventListener("change", () => {
     customModelWrap?.classList.toggle("hidden", settingModelSelect.value !== "custom");
   });
@@ -2234,8 +2448,11 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
   btnClearApiKey?.addEventListener("click", () => {
     if (settingApiKey) settingApiKey.value = "";
     saveUserSettings({ openrouter_api_key: "" });
+    session.explanations.clear();
+    session.summary = null;
+    session.onUpdate("health");
     if (settingKeyStatus) {
-      settingKeyStatus.textContent = "Browser key cleared. Save settings to apply.";
+      settingKeyStatus.textContent = "Browser key cleared — Stockfish-only mode active.";
     }
   });
 
@@ -2253,6 +2470,17 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
       wasm_workers: settingWasmWorkers?.value || "auto",
     });
 
+    if (settingChessPlatform || settingChessUsername) {
+      const chessPlat = normalizePlatform(settingChessPlatform?.value || "chesscom");
+      const chessUser = (settingChessUsername?.value || "").trim();
+      if (chessUser) {
+        saveChessProfile(chessPlat, chessUser);
+      } else {
+        clearSavedChessProfile(chessPlat);
+      }
+      syncProfileUi({ overwriteInputs: true });
+    }
+
     session.explanations.clear();
     session.summary = null;
     session.posEvalCache.clear();
@@ -2266,14 +2494,26 @@ export function bindSharedModals(session, { onAfterTheme } = {}) {
     }
   });
 
-  return { openModal, closeModals, openSettingsModal };
+  return { openModal, closeModals, openSettingsModal, fetchGames: doFetchGames, syncProfileUi };
 }
 
 export {
+  clearSavedChessProfile,
+  findMatchingSavedUsernameInPgn,
   formatMoveLabel,
   formatMoveLabelHtml,
+  formatPlatformLabel,
+  getSavedChessProfile,
+  getUserSettings,
   isSoundEnabled,
+  matchesSavedUser,
+  normalizePlatform,
   renderRichCoachHtml,
+  resolveCanonicalUsername,
+  resolveSavedPlayerColor,
+  saveChessProfile,
+  saveUserSettings,
+  shouldAutoFillUsernameOnPlatformSwitch,
   toFigurine,
   toFigurineHtml,
   toggleSound,

@@ -22,6 +22,14 @@ PIECE_NAMES: dict[chess.PieceType, str] = {
 }
 
 CENTER_SQUARES = (chess.D4, chess.D5, chess.E4, chess.E5)
+PERSPECTIVE_VERSION = 2
+
+
+def _resolve_perspective(mover_name: str, player_color: str | None) -> str:
+    pc = (player_color or "").strip().lower() or None
+    if pc in ("white", "black"):
+        return "user" if pc == mover_name else "opponent"
+    return "neutral"
 
 
 def piece_label(piece: chess.Piece, square: chess.Square) -> str:
@@ -604,18 +612,25 @@ def annotate_line(
     }
 
 
-def _describe_played_move(board_before: chess.Board, move: chess.Move, san: str) -> str:
+def _describe_played_move(
+    board_before: chess.Board,
+    move: chess.Move,
+    san: str,
+    perspective: str = "neutral",
+) -> str:
     piece = board_before.piece_at(move.from_square)
     captured = board_before.piece_at(move.to_square)
     side = "White" if board_before.turn == chess.WHITE else "Black"
+    is_user = perspective == "user"
     if board_before.is_kingside_castling(move):
-        desc = f"{side} castles kingside ({san})"
+        desc = f"You castle kingside ({san})" if is_user else f"{side} castles kingside ({san})"
     elif board_before.is_queenside_castling(move):
-        desc = f"{side} castles queenside ({san})"
+        desc = f"You castle queenside ({san})" if is_user else f"{side} castles queenside ({san})"
     elif piece is not None:
-        desc = f"{side} plays {san} ({PIECE_NAMES[piece.piece_type]} from {chess.square_name(move.from_square)} to {chess.square_name(move.to_square)})"
+        verb = "You play" if is_user else f"{side} plays"
+        desc = f"{verb} {san} ({PIECE_NAMES[piece.piece_type]} from {chess.square_name(move.from_square)} to {chess.square_name(move.to_square)})"
     else:
-        desc = f"{side} plays {san}"
+        desc = f"You play {san}" if is_user else f"{side} plays {san}"
     if board_before.is_en_passant(move):
         desc += ", capturing a pawn en passant"
     elif captured is not None:
@@ -638,11 +653,18 @@ def extract_move_facts(
     win_prob_loss: float,
     classification: str,
     alternatives: list[dict[str, Any]] | None = None,
+    player_color: str | None = None,
 ) -> dict[str, Any]:
     mover = board_before.turn
     opponent = not mover
     mover_name = "white" if mover == chess.WHITE else "black"
     opp_name = "black" if mover == chess.WHITE else "white"
+    mover_cap = "White" if mover == chess.WHITE else "Black"
+    normalized_player_color = (player_color or "").strip().lower() or None
+    if normalized_player_color not in ("white", "black"):
+        normalized_player_color = None
+    perspective = _resolve_perspective(mover_name, normalized_player_color)
+    mover_poss = "your" if perspective == "user" else ("their" if perspective == "opponent" else f"{mover_cap}'s")
 
     played_san = board_before.san(played_move)
     best_san = board_before.san(best_move)
@@ -654,7 +676,7 @@ def extract_move_facts(
     board_after_best.push(best_move)
 
     phase = game_phase(board_before, board_before.fullmove_number)
-    move_desc = _describe_played_move(board_before, played_move, played_san)
+    move_desc = _describe_played_move(board_before, played_move, played_san, perspective=perspective)
 
     # Tactical state after played move
     hanging_own = find_hanging_pieces(board_after_played, mover)
@@ -731,7 +753,7 @@ def extract_move_facts(
         targets_str = _format_list(f["targets"][:3])
         if f.get("won_piece"):
             issue_text = (
-                f"allows a {f['forker']} fork on {f['square']} hitting {targets_str}, winning your {f['won_piece']}"
+                f"allows a {f['forker']} fork on {f['square']} hitting {targets_str}, winning {mover_poss} {f['won_piece']}"
             )
         else:
             issue_text = f"allows a {f['forker']} fork on {f['square']} hitting {targets_str}"
@@ -763,7 +785,7 @@ def extract_move_facts(
         ranked_issues.append(
             (
                 50 + h["see_loss"] * 10,
-                f"leaves your {h['piece']} on {h['square']} {status} (losing about {h['see_loss']} point(s) of material)",
+                f"leaves {mover_poss} {h['piece']} on {h['square']} {status} (losing about {h['see_loss']} point(s) of material)",
             )
         )
 
@@ -848,6 +870,9 @@ def extract_move_facts(
     facts: dict[str, Any] = {
         "phase": phase,
         "mover": mover_name,
+        "player_color": normalized_player_color,
+        "perspective": perspective,
+        "perspective_version": PERSPECTIVE_VERSION,
         "played_san": played_san,
         "best_san": best_san,
         "classification": classification,
@@ -879,6 +904,21 @@ def build_deterministic_explanation(facts: dict[str, Any]) -> dict[str, str]:
     best_reasons = facts.get("best_move_reasons") or []
     loss = facts.get("win_prob_loss", 0)
 
+    mover_name = facts.get("mover") or "white"
+    mover_cap = "White" if mover_name == "white" else "Black"
+    opp_cap = "Black" if mover_name == "white" else "White"
+    perspective = facts.get("perspective") or _resolve_perspective(mover_name, facts.get("player_color"))
+
+    mover_poss = "your" if perspective == "user" else ("their" if perspective == "opponent" else f"{mover_cap}'s")
+    solid_poss = "your" if perspective == "user" else f"{mover_cap}'s"
+    opp_subj_cap = "Your opponent" if perspective == "user" else ("You" if perspective == "opponent" else opp_cap)
+    opp_subj_low = "your opponent" if perspective == "user" else ("you" if perspective == "opponent" else opp_cap)
+    opp_comes_out = (
+        "your opponent comes out"
+        if perspective == "user"
+        else ("you come out" if perspective == "opponent" else f"{opp_cap} comes out")
+    )
+
     if cls in ("Brilliant", "Great", "Best", "Excellent", "Good", "Book"):
         if cls == "Brilliant":
             headline = f"Brilliant sacrifice! {played_san} finds a winning tactical idea"
@@ -895,7 +935,7 @@ def build_deterministic_explanation(facts: dict[str, Any]) -> dict[str, str]:
         leads = (
             "Continuation: " + " → ".join(best_walk.get("steps", [])[:4])
             if best_walk.get("steps")
-            else "Keeps your position solid with no tactical weaknesses."
+            else f"Keeps {solid_poss} position solid with no tactical weaknesses."
         )
         instead = f"{played_san} already matches the top engine choice."
         return {
@@ -912,7 +952,7 @@ def build_deterministic_explanation(facts: dict[str, Any]) -> dict[str, str]:
         if opp_forks and "allows a " in issues[0] and "fork" in issues[0]:
             f0 = opp_forks[0]
             if f0.get("won_piece"):
-                headline = f"{played_san} allows a {f0['forker']} fork winning your {f0['won_piece']}"
+                headline = f"{played_san} allows a {f0['forker']} fork winning {mover_poss} {f0['won_piece']}"
             else:
                 headline = f"{played_san} allows a {f0['forker']} fork on {f0['square']}"
         else:
@@ -922,20 +962,28 @@ def build_deterministic_explanation(facts: dict[str, Any]) -> dict[str, str]:
         why = f"{facts['move_description']}, which " + "; ".join(issues[:2]) + "."
     else:
         headline = f"{cls}: {played_san} misses a stronger option ({best_san})"
-        why = f"{facts['move_description']}. This gives your opponent more counterplay than playing {best_san}."
+        why = f"{facts['move_description']}. This gives {opp_subj_low} more counterplay than {best_san}."
 
     ref_steps = ref_walk.get("steps") or []
     if ref_steps:
-        leads = "Your opponent can reply with: " + " → ".join(ref_steps[:4]) + "."
+        if perspective == "opponent":
+            leads = "You can punish this with: " + " → ".join(ref_steps[:4]) + "."
+        else:
+            leads = f"{opp_subj_cap} can reply with: " + " → ".join(ref_steps[:4]) + "."
         if ref_walk.get("ends_in_checkmate"):
             leads += " This leads to checkmate."
         elif ref_walk.get("net_material_for_mover", 0) > 0:
-            leads += f" By the end, your opponent comes out {ref_walk['net_material_for_mover']} point(s) of material ahead."
+            leads += f" By the end, {opp_comes_out} {ref_walk['net_material_for_mover']} point(s) of material ahead."
     else:
-        leads = "Your opponent can immediately take the initiative and create threats."
+        leads = f"{opp_subj_cap} can immediately take the initiative and create threats."
 
     best_steps = best_walk.get("steps") or []
-    instead = f"Play {best_san}"
+    if perspective == "user":
+        instead = f"Play {best_san}"
+    elif perspective == "opponent":
+        instead = f"{mover_cap}'s best move was {best_san}"
+    else:
+        instead = f"Best was {best_san}"
     if best_reasons:
         instead += f", which {' and '.join(best_reasons[:2])}"
     if best_steps:
@@ -950,16 +998,28 @@ def build_deterministic_explanation(facts: dict[str, Any]) -> dict[str, str]:
     tags = facts.get("summary_tags") or []
     tactical_tag = "allows_fork" in tags or "allows_skewer" in tags or "allows_discovered_attack" in tags
     leads_with_tactic = bool(issues and issues[0].startswith("allows a "))
-    if tactical_tag and (leads_with_tactic or not any("hanging" in t for t in tags)):
-        lesson = "Always check your opponent's checks, captures, and double-attacks before moving."
-    elif any("hanging" in t for t in tags):
-        lesson = "Before moving, scan your pieces and make sure none are left unprotected."
-    elif any("missed_mate" in t for t in tags):
-        lesson = "When the enemy king is exposed, look for checks and checkmate patterns first."
-    elif any("back_rank" in t for t in tags):
-        lesson = "Watch out for back-rank mates—give your king an escape square or keep a rook guarding the back rank."
+    if perspective == "opponent":
+        if tactical_tag and (leads_with_tactic or not any("hanging" in t for t in tags)):
+            lesson = "Watch for opponent mistakes that allow checks, captures, and double-attacks."
+        elif any("hanging" in t for t in tags):
+            lesson = "Scan for unprotected opponent pieces right away so you can punish hanging material."
+        elif any("missed_mate" in t for t in tags):
+            lesson = "When the opponent misses a mate threat, stay alert and shore up your king safety."
+        elif any("back_rank" in t for t in tags):
+            lesson = "Watch for back-rank weaknesses on the opponent's side—forcing checks can win on the spot."
+        else:
+            lesson = f"In the {facts['phase']}, look for tactical ways to punish opponent inaccuracies and seize the initiative."
     else:
-        lesson = f"In the {facts['phase']}, ask how your opponent will respond before committing to your move."
+        if tactical_tag and (leads_with_tactic or not any("hanging" in t for t in tags)):
+            lesson = "Always check your opponent's checks, captures, and double-attacks before moving."
+        elif any("hanging" in t for t in tags):
+            lesson = "Before moving, scan your pieces and make sure none are left unprotected."
+        elif any("missed_mate" in t for t in tags):
+            lesson = "When the enemy king is exposed, look for checks and checkmate patterns first."
+        elif any("back_rank" in t for t in tags):
+            lesson = "Watch out for back-rank mates—give your king an escape square or keep a rook guarding the back rank."
+        else:
+            lesson = f"In the {facts['phase']}, ask how your opponent will respond before committing to your move."
 
     return {
         "headline": headline,

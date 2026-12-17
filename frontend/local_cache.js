@@ -70,11 +70,21 @@ function idbPut(storeName, value) {
   });
 }
 
+function isFreshReview(review) {
+  const moves = review?.moves;
+  if (!Array.isArray(moves) || moves.length === 0) return Boolean(review);
+  return moves[0]?.facts?.perspective_version === 2;
+}
+
 export async function getCachedReview(gameHash) {
   if (!gameHash) return null;
-  if (memReviews.has(gameHash)) return memReviews.get(gameHash);
+  if (memReviews.has(gameHash)) {
+    const mem = memReviews.get(gameHash);
+    if (isFreshReview(mem)) return mem;
+    memReviews.delete(gameHash);
+  }
   const row = await idbGet("reviews", gameHash);
-  if (row?.review) {
+  if (row?.review && isFreshReview(row.review)) {
     memReviews.set(gameHash, row.review);
     return row.review;
   }
