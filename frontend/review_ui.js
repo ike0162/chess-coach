@@ -222,6 +222,8 @@ export class ReviewController {
       this.boardView.setEditMode(false);
       this.activeFilterCls = "ALL";
       this.sandboxExplainState = null;
+      this.latestExplainLoading = false;
+      this.latestExplainError = null;
       const shouldKeepReview = this._initialLoadPending && this._initialViewParam === "review";
       this._initialLoadPending = false;
       this.viewPhase = shouldKeepReview ? "review" : "summary";
@@ -237,7 +239,7 @@ export class ReviewController {
       this.onRender("review_refined", this);
       return;
     }
-    if (kind === "summary" || kind === "summary_error") {
+    if (kind === "summary" || kind === "summary_loading" || kind === "summary_error") {
       this.onRender(kind, this);
       return;
     }
@@ -245,6 +247,7 @@ export class ReviewController {
       if (kind === "ply") {
         this.explainingActive = false;
         this.sandboxExplainState = null;
+        this.latestExplainLoading = false;
         this.latestExplainError = null;
       }
       if (kind === "variation" && !this.session.variation) {
@@ -993,9 +996,21 @@ export function renderSummaryReport(container, controller, { showFooter = true }
   const phases = getPhaseStats(r);
   const moments = getKeyMoments(r);
   const targetSide = r.player_color === "black" ? "black" : "white";
+  const aiSummary = controller.session.summary?.mode === "llm" ? controller.session.summary : null;
   const summaryText =
     controller.session.summary?.overview ||
     `Game review complete: ${moments.length} key turning point${moments.length === 1 ? "" : "s"} found. Step through the game or jump straight to a key moment.`;
+  const summaryExtraHtml =
+    aiSummary?.practice_focus
+      ? `<div class="muted" style="margin-top:6px;font-size:0.78rem;"><strong>Focus:</strong> ${renderRichCoachHtml(aiSummary.practice_focus)}</div>`
+      : "";
+  const summaryFooterActionHtml = aiSummary
+    ? `<span class="ccr-bubble-ai-tag">✨ AI Summary</span>`
+    : controller.session.summaryLoading
+      ? `<button type="button" class="ccr-bubble-link ccr-bubble-ai-btn" disabled>✨ Generating AI Summary...</button>`
+      : hasUserAiKey()
+        ? `<button type="button" class="ccr-bubble-link ccr-bubble-ai-btn" data-action="ai-summary">✨ AI Summary</button>`
+        : `<button type="button" class="ccr-bubble-link" data-action="ai-summary-nokey">🔑 Add Key for AI Summary</button>`;
 
   const phaseDotsHtml = ["opening", "middlegame", "endgame"]
     .map((ph) => {
@@ -1040,7 +1055,11 @@ export function renderSummaryReport(container, controller, { showFooter = true }
             <span class="ccr-bubble-verdict">Game Review Summary</span>
             <span class="ccr-bubble-eval">${escapeHtml(h.Result || "*")}</span>
           </div>
-          <div class="ccr-bubble-body animate-in">${renderRichCoachHtml(summaryText)}</div>
+          <div class="ccr-bubble-body animate-in">${renderRichCoachHtml(summaryText)}${summaryExtraHtml}</div>
+          <div class="ccr-bubble-foot">
+            <span></span>
+            <div class="ccr-bubble-foot-actions">${summaryFooterActionHtml}</div>
+          </div>
         </div>
       </div>
 
@@ -1111,6 +1130,12 @@ export function renderSummaryReport(container, controller, { showFooter = true }
   });
   container.querySelector('[data-action="jump-first-moment"]')?.addEventListener("click", () => {
     controller.startReview({ jumpToFirstMoment: true });
+  });
+  container.querySelector('[data-action="ai-summary"]')?.addEventListener("click", () => {
+    controller.session.loadGameSummary({ allowAi: true });
+  });
+  container.querySelector('[data-action="ai-summary-nokey"]')?.addEventListener("click", () => {
+    document.getElementById("btn-settings")?.click();
   });
 }
 
@@ -1450,6 +1475,7 @@ export function renderAiCoachPanel(aiEls, controller) {
 
   if (aiEls.pillarsWrap) {
     if (!move && session.position) {
+      if (aiEls.deepExplainBtn) aiEls.deepExplainBtn.classList.add("hidden");
       const activeFen = session.getCurrentFen();
       const posEval = session.posEvalCache.get(activeFen) || (!session.sandbox && session.position.evalData) || null;
       const topLine = posEval?.lines?.[0];
@@ -1468,11 +1494,23 @@ export function renderAiCoachPanel(aiEls, controller) {
         </div>
       `;
     } else if (!move) {
+      if (aiEls.deepExplainBtn) aiEls.deepExplainBtn.classList.add("hidden");
       aiEls.pillarsWrap.innerHTML = `<div class="ccr-pillar"><span class="ccr-pillar-label">Position Insight</span><div class="ccr-pillar-body">Step to any move to inspect the 4-pillar Stockfish &amp; AI breakdown.</div></div>`;
     } else {
       const cached = session.explanations.get(move.ply);
       const det = move.facts?.deterministic_explanation;
       const exp = cached?.explanation || (det ? { ...det, mode: "deterministic" } : null);
+      if (aiEls.deepExplainBtn) {
+        if (exp?.mode === "llm") {
+          aiEls.deepExplainBtn.classList.add("hidden");
+          aiEls.deepExplainBtn.disabled = false;
+        } else {
+          aiEls.deepExplainBtn.classList.remove("hidden");
+          aiEls.deepExplainBtn.disabled = Boolean(controller.latestExplainLoading && hasKey);
+          aiEls.deepExplainBtn.textContent =
+            controller.latestExplainLoading && hasKey ? "✨ Explaining..." : "✨ Explain with AI";
+        }
+      }
       if (aiEls.modePill) {
         aiEls.modePill.textContent =
           controller.latestExplainLoading && hasKey

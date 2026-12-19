@@ -70,6 +70,30 @@ def _extract_json_block(text: str) -> dict[str, Any] | None:
         return None
 
 
+def _prune_empty(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        cleaned: dict[str, Any] = {}
+        for k, v in obj.items():
+            pv = _prune_empty(v)
+            if pv is None or pv == "" or pv == [] or pv == {}:
+                continue
+            cleaned[k] = pv
+        return cleaned
+    if isinstance(obj, list):
+        cleaned_list = []
+        for item in obj:
+            pi = _prune_empty(item)
+            if pi is None or pi == "":
+                continue
+            cleaned_list.append(pi)
+        return cleaned_list
+    return obj
+
+
+def _compact_json(obj: Any) -> str:
+    return json.dumps(_prune_empty(obj), separators=(",", ":"), ensure_ascii=False)
+
+
 def _is_reasoning_model(model_id: str) -> bool:
     lower = model_id.lower()
     return "muse" in lower or "ember" in lower
@@ -98,7 +122,7 @@ async def call_openrouter(
     api_key: str | None = None,
     referer: str | None = None,
     temperature: float = 0.25,
-    max_tokens: int = 4096,
+    max_tokens: int = 1200,
 ) -> tuple[str | None, str | None, str | None]:
     """Returns (content, used_model, error_notice)."""
     effective_key = (api_key or "").strip()
@@ -117,22 +141,27 @@ async def call_openrouter(
         "HTTP-Referer": (referer or "").strip() or "http://localhost:8000",
         "X-Title": "Chess Coach Studio",
     }
+    use_reasoning = _is_reasoning_model(used_model)
     payload: dict[str, Any] = {
         "model": used_model,
         "messages": messages,
         "temperature": temperature,
-        "max_tokens": max(3500, max_tokens),
+        "max_tokens": max(1200, max_tokens) if use_reasoning else max(600, max_tokens),
     }
-    use_reasoning = _is_reasoning_model(used_model)
     if use_reasoning:
-        payload["reasoning"] = {"effort": "low"}
+        payload["reasoning"] = {"effort": "minimal", "exclude": True}
 
     try:
         async with httpx.AsyncClient(timeout=45.0) as client:
             resp = await client.post(OPENROUTER_URL, headers=headers, json=payload)
             if resp.status_code == 400 and "reasoning" in payload:
-                retry_payload = {k: v for k, v in payload.items() if k != "reasoning"}
-                resp = await client.post(OPENROUTER_URL, headers=headers, json=retry_payload)
+                if isinstance(payload.get("reasoning"), dict) and "exclude" in payload["reasoning"]:
+                    retry_min_payload = dict(payload)
+                    retry_min_payload["reasoning"] = {"effort": "minimal"}
+                    resp = await client.post(OPENROUTER_URL, headers=headers, json=retry_min_payload)
+                if resp.status_code == 400:
+                    retry_payload = {k: v for k, v in payload.items() if k != "reasoning"}
+                    resp = await client.post(OPENROUTER_URL, headers=headers, json=retry_payload)
             if (
                 resp.status_code == 404
                 and used_model != DEFAULT_OPENROUTER_MODEL
@@ -312,6 +341,64 @@ def _compute_best_move_details(move_context: dict[str, Any] | None) -> dict[str,
     }
 
 
+def _build_compact_summary_move(
+    move: MoveAnalysis,
+    headers: dict[str, str] | None = None,
+    player_color: str | None = None,
+) -> dict[str, Any]:
+    effective_pc = player_color or (move.facts or {}).get("player_color")
+    if effective_pc not in ("white", "black"):
+        effective_pc = None
+    if effective_pc == move.color:
+        perspective = "user"
+    elif effective_pc in ("white", "black"):
+        perspective = "opponent"
+    else:
+        perspective = "neutral"
+    facts = move.facts or {}
+    return {
+        "move_number": move.move_number,
+        "side_to_move": move.color,
+        "perspective": perspective,
+        "played_move": move.san,
+        "classification": move.classification,
+        "eval_before": _format_eval(move.eval_before_cp, move.mate_before),
+        "eval_after": _format_eval(move.eval_after_cp, move.mate_after),
+        "best_move": move.best_move_san,
+        "best_line_san": (move.best_line_san or [])[:4],
+        "refutation_line_san": (move.refutation_line_san or [])[:4],
+        "facts": {
+            "move_description": facts.get("move_description"),
+            "summary_tags": facts.get("summary_tags"),
+            "played_move_issues": facts.get("played_move_issues"),
+            "best_move_reasons": facts.get("best_move_reasons"),
+        },
+    }
+
+
+def _compact_move_context_for_qa(move_context: dict[str, Any] | None) -> dict[str, Any]:
+    if not move_context:
+        return {}
+    facts = move_context.get("facts") if isinstance(move_context.get("facts"), dict) else {}
+    trimmed_facts = {k: v for k, v in facts.items() if k != "deterministic_explanation"}
+    compact: dict[str, Any] = {
+        "move_number": move_context.get("move_number"),
+        "color": move_context.get("color"),
+        "san": move_context.get("san"),
+        "classification": move_context.get("classification"),
+        "eval_before_cp": move_context.get("eval_before_cp"),
+        "eval_after_cp": move_context.get("eval_after_cp"),
+        "mate_before": move_context.get("mate_before"),
+        "mate_after": move_context.get("mate_after"),
+        "best_move_san": move_context.get("best_move_san"),
+        "best_line_san": (move_context.get("best_line_san") or [])[:5],
+        "refutation_line_san": (move_context.get("refutation_line_san") or [])[:5],
+        "alternatives": move_context.get("alternatives"),
+        "facts": trimmed_facts,
+    }
+    return compact
+
+
 async def explain_move(
     move: MoveAnalysis,
     headers: dict[str, str] | None = None,
@@ -332,7 +419,7 @@ async def explain_move(
     context = _build_verified_move_context(move, headers, player_color=player_color)
     user_prompt = (
         "Explain this move using ONLY the verified facts below. Return valid JSON.\n\n"
-        f"VERIFIED_ENGINE_FACTS:\n{json.dumps(context, indent=2)}"
+        f"VERIFIED_ENGINE_FACTS:\n{_compact_json(context)}"
     )
 
     content, used_model, notice = await call_openrouter(
@@ -343,7 +430,7 @@ async def explain_move(
         model=model,
         api_key=api_key,
         referer=referer,
-        max_tokens=4096,
+        max_tokens=1200,
     )
 
     if content:
@@ -439,7 +526,7 @@ async def summarize_game(
         "black_accuracy": review.black_accuracy,
         "total_moves": len(review.moves),
         "critical_moments": [
-            _build_verified_move_context(m, review.headers, player_color=review.player_color)
+            _build_compact_summary_move(m, review.headers, player_color=review.player_color)
             for m in crit_moves
         ],
     }
@@ -449,13 +536,13 @@ async def summarize_game(
             {"role": "system", "content": SUMMARY_SYSTEM_PROMPT},
             {
                 "role": "user",
-                "content": f"Summarize this chess game using ONLY VERIFIED_GAME_FACTS. Return JSON.\n\nVERIFIED_GAME_FACTS:\n{json.dumps(verified_game, indent=2)}",
+                "content": f"Summarize this chess game using ONLY VERIFIED_GAME_FACTS. Return JSON.\n\nVERIFIED_GAME_FACTS:\n{_compact_json(verified_game)}",
             },
         ],
         model=model,
         api_key=api_key,
         referer=referer,
-        max_tokens=4096,
+        max_tokens=1200,
     )
 
     if content:
@@ -518,10 +605,24 @@ async def answer_what_if(
         f"{det['why_it_hurts']} {det['what_it_leads_to']} {det['what_to_play_instead']}"
     )
 
+    trimmed_facts = {k: v for k, v in facts.items() if k != "deterministic_explanation"}
+    compact_what_if = {
+        "candidate_san": what_if_data.get("candidate_san"),
+        "classification": what_if_data.get("classification"),
+        "eval_before_cp": what_if_data.get("eval_before_cp"),
+        "eval_after_cp": what_if_data.get("eval_after_cp"),
+        "mate_before": what_if_data.get("mate_before"),
+        "mate_after": what_if_data.get("mate_after"),
+        "win_prob_loss": what_if_data.get("win_prob_loss"),
+        "best_move_san": what_if_data.get("best_move_san"),
+        "best_line_san": (what_if_data.get("best_line_san") or [])[:5],
+        "refutation_line_san": (what_if_data.get("refutation_line_san") or [])[:5],
+        "facts": trimmed_facts,
+    }
     prompt = (
         "A student is testing an alternative 'what-if' move on the board. "
         "Explain clearly in 3-5 sentences what happens if they play it, referencing ONLY the verified facts below.\n\n"
-        f"VERIFIED_WHAT_IF_ANALYSIS:\n{json.dumps(what_if_data, indent=2)}"
+        f"VERIFIED_WHAT_IF_ANALYSIS:\n{_compact_json(compact_what_if)}"
     )
     content, used_model, notice = await call_openrouter(
         [
@@ -531,7 +632,7 @@ async def answer_what_if(
         model=model,
         api_key=api_key,
         referer=referer,
-        max_tokens=4096,
+        max_tokens=1000,
     )
     if content:
         return content, "llm", used_model, notice
@@ -560,22 +661,39 @@ async def ask_coach(
         effective_pc = None
 
     best_move_details = _compute_best_move_details(move_context)
+    compact_ctx = _compact_move_context_for_qa(move_context)
+    compact_wi = None
+    if what_if_data is not None:
+        wi_facts = what_if_data.get("facts") if isinstance(what_if_data.get("facts"), dict) else {}
+        compact_wi = {
+            "candidate_san": what_if_data.get("candidate_san"),
+            "classification": what_if_data.get("classification"),
+            "eval_before_cp": what_if_data.get("eval_before_cp"),
+            "eval_after_cp": what_if_data.get("eval_after_cp"),
+            "mate_before": what_if_data.get("mate_before"),
+            "mate_after": what_if_data.get("mate_after"),
+            "win_prob_loss": what_if_data.get("win_prob_loss"),
+            "best_move_san": what_if_data.get("best_move_san"),
+            "best_line_san": (what_if_data.get("best_line_san") or [])[:5],
+            "refutation_line_san": (what_if_data.get("refutation_line_san") or [])[:5],
+            "facts": {k: v for k, v in wi_facts.items() if k != "deterministic_explanation"},
+        }
     context_payload = {
         "fen": fen,
         "player_color": effective_pc,
-        "position_move_context": move_context or {},
+        "position_move_context": compact_ctx,
         "best_move_details": best_move_details,
-        "verified_what_if_analysis": what_if_data,
+        "verified_what_if_analysis": compact_wi,
     }
     messages: list[dict[str, str]] = [
         {"role": "system", "content": QA_SYSTEM_PROMPT},
         {
             "role": "user",
-            "content": f"VERIFIED_POSITION_CONTEXT:\n{json.dumps(context_payload, indent=2)}",
+            "content": f"VERIFIED_POSITION_CONTEXT:\n{_compact_json(context_payload)}",
         },
     ]
 
-    for item in (history or [])[-6:]:
+    for item in (history or [])[-4:]:
         role = item.get("role")
         text = (item.get("content") or "").strip()
         if role in ("user", "assistant") and text:
@@ -588,7 +706,7 @@ async def ask_coach(
         model=model,
         api_key=api_key,
         referer=referer,
-        max_tokens=4096,
+        max_tokens=1000,
     )
     if content:
         return content, what_if_data, "llm", used_model, notice

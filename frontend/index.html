@@ -220,9 +220,12 @@
       </div>
 
       <div id="ai-deep-pane" class="ccr-ai-deep-pane hidden">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <strong style="font-size:0.84rem;">4-Pillar Coach Breakdown</strong>
-          <button type="button" id="deep-to-chat" class="ccr-ai-btn" style="padding:3px 9px;font-size:0.72rem;">💬 Discuss in Chat &rarr;</button>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button type="button" id="deep-explain-ai" class="ccr-ai-btn hidden" style="padding:3px 9px;font-size:0.72rem;">✨ Explain with AI</button>
+            <button type="button" id="deep-to-chat" class="ccr-ai-btn" style="padding:3px 9px;font-size:0.72rem;">💬 Discuss in Chat &rarr;</button>
+          </div>
         </div>
         <div id="ai-pillars" class="ccr-pillars-compact"></div>
 

@@ -111,8 +111,8 @@ def test_explain_move_calls_openrouter_and_parses_json(monkeypatch):
     assert exp.model == "meta/muse-ember-1.1:free"
     assert captured["model"] == "meta/muse-ember-1.1:free"
     assert captured["auth"] == "Bearer sk-or-test-key"
-    assert captured["reasoning"] == {"effort": "low"}
-    assert captured["max_tokens"] >= 3500
+    assert captured["reasoning"] == {"effort": "minimal", "exclude": True}
+    assert 1000 <= captured["max_tokens"] <= 1500
     assert "d5" in exp.what_it_leads_to
 
 
@@ -370,8 +370,8 @@ def test_explain_and_ask_include_player_color_and_opponent_perspective(monkeypat
     )
     assert exp.mode == "llm"
     user_prompt = sent_payloads[0]["messages"][1]["content"]
-    assert '"player_color": "white"' in user_prompt
-    assert '"perspective": "opponent"' in user_prompt
+    assert '"player_color":"white"' in user_prompt
+    assert '"perspective":"opponent"' in user_prompt
 
     asyncio.run(
         ask_coach(
@@ -383,4 +383,173 @@ def test_explain_and_ask_include_player_color_and_opponent_perspective(monkeypat
         )
     )
     ask_ctx_prompt = sent_payloads[1]["messages"][1]["content"]
-    assert '"player_color": "white"' in ask_ctx_prompt
+    assert '"player_color":"white"' in ask_ctx_prompt
+
+
+def test_call_openrouter_400_retries_minimal_then_no_reasoning(monkeypatch):
+    from backend.coach import call_openrouter
+
+    monkeypatch.setattr(settings, "openrouter_api_key", "")
+    attempts = []
+
+    class FakeResp:
+        def __init__(self, status_code, body):
+            self.status_code = status_code
+            self._body = body
+
+        def json(self):
+            return self._body
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            attempts.append(json.get("reasoning"))
+            if len(attempts) < 3:
+                return FakeResp(400, {"error": {"message": "unsupported reasoning parameter"}})
+            return FakeResp(200, {"choices": [{"message": {"content": "ok"}}]})
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    content, model, notice = asyncio.run(
+        call_openrouter(
+            [{"role": "user", "content": "hi"}],
+            model="meta/muse-ember-1.1",
+            api_key="sk-or-test-key",
+        )
+    )
+    assert content == "ok"
+    assert model == "meta/muse-ember-1.1"
+    assert notice is None
+    assert attempts == [{"effort": "minimal", "exclude": True}, {"effort": "minimal"}, None]
+
+
+def test_compact_prompts_prune_empty_fields_and_walkthroughs(monkeypatch):
+    from backend.coach import summarize_game
+    from backend.models import GameReview
+
+    monkeypatch.setattr(settings, "openrouter_api_key", "")
+    sent_payloads = []
+
+    class FakeResp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "overview": "Sharp game decided in the middlegame.",
+                                    "strengths": ["Active pieces"],
+                                    "top_mistakes": ["4. Ng5 allowed d5"],
+                                    "practice_focus": "Develop before attacking.",
+                                }
+                            )
+                        }
+                    }
+                ]
+            }
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            sent_payloads.append(json)
+            return FakeResp()
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+
+    mv = _sample_move().model_copy(
+        update={
+            "facts": {
+                "phase": "opening",
+                "move_description": "White plays Ng5",
+                "summary_tags": ["premature_attack"],
+                "played_move_issues": ["allows d5"],
+                "positional_notes": [],
+                "hanging_own_pieces": [],
+                "pins_on_own": [],
+                "opp_forks_in_refutation": [],
+                "refutation_walkthrough": {"steps": ["very verbose refutation walkthrough step 1"]},
+                "best_move_walkthrough": {"steps": ["very verbose best walkthrough step 1"]},
+                "human_alternative": None,
+                "deterministic_explanation": {
+                    "headline": "dup",
+                    "why_it_hurts": "dup",
+                    "what_it_leads_to": "dup",
+                    "what_to_play_instead": "dup",
+                    "learning_moment": "dup",
+                },
+            }
+        }
+    )
+
+    exp = asyncio.run(explain_move(mv, api_key="sk-or-test-key", model="meta/muse-ember-1.1"))
+    explain_prompt = sent_payloads[0]["messages"][1]["content"]
+    assert "Ng5" in explain_prompt
+    assert exp.mode == "deterministic"
+    assert "\n  " not in explain_prompt
+    assert "positional_notes" not in explain_prompt
+    assert "human_alternative" not in explain_prompt
+
+    review = GameReview(
+        game_id="test123",
+        game_hash="test123",
+        headers={"White": "Alice", "Black": "Bob", "Result": "1-0"},
+        player_color="white",
+        white_accuracy=80.0,
+        black_accuracy=75.0,
+        critical_plies=[mv.ply],
+        moves=[mv],
+    )
+    summary = asyncio.run(summarize_game(review, api_key="sk-or-test-key", model="meta/muse-ember-1.1"))
+    assert summary.mode == "llm"
+    assert sent_payloads[1]["reasoning"] == {"effort": "minimal", "exclude": True}
+    assert sent_payloads[1]["max_tokens"] == 1200
+    summary_prompt = sent_payloads[1]["messages"][1]["content"]
+    assert "\n  " not in summary_prompt
+    assert "refutation_walkthrough" not in summary_prompt
+    assert "best_move_walkthrough" not in summary_prompt
+    assert "deterministic_explanation" not in summary_prompt
+
+    asyncio.run(
+        ask_coach(
+            fen=mv.fen_after,
+            question="Why was Ng5 weak?",
+            move_context=mv.model_dump(),
+            player_color="white",
+            history=[
+                {"role": "user", "content": "turn1"},
+                {"role": "assistant", "content": "resp1"},
+                {"role": "user", "content": "turn2"},
+                {"role": "assistant", "content": "resp2"},
+                {"role": "user", "content": "turn3"},
+                {"role": "assistant", "content": "resp3"},
+            ],
+            api_key="sk-or-test-key",
+            model="meta/muse-ember-1.1",
+        )
+    )
+    ask_payload = sent_payloads[2]
+    assert ask_payload["max_tokens"] == 1200
+    ask_ctx_prompt = ask_payload["messages"][1]["content"]
+    assert "\n  " not in ask_ctx_prompt
+    assert "deterministic_explanation" not in ask_ctx_prompt
+    assert "fen_before" not in ask_ctx_prompt
+    # System + context + last 4 history turns + current question = 7 messages
+    assert len(ask_payload["messages"]) == 7

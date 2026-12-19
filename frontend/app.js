@@ -92,6 +92,7 @@ const els = {
   aiPillars: document.getElementById("ai-pillars"),
   linesStatus: document.getElementById("lines-status"),
   linesList: document.getElementById("lines-list"),
+  deepExplainAi: document.getElementById("deep-explain-ai"),
   deepToChat: document.getElementById("deep-to-chat"),
 };
 
@@ -330,6 +331,7 @@ function renderAll(kind, ctrl) {
         modePill: els.aiModePill,
         nokeyBar: els.aiNokey,
         pillarsWrap: els.aiPillars,
+        deepExplainBtn: els.deepExplainAi,
         linesStatus: els.linesStatus,
         linesList: els.linesList,
         chatInput: els.chatInput,
@@ -360,6 +362,7 @@ function renderAll(kind, ctrl) {
         modePill: els.aiModePill,
         nokeyBar: els.aiNokey,
         pillarsWrap: els.aiPillars,
+        deepExplainBtn: els.deepExplainAi,
         linesStatus: els.linesStatus,
         linesList: els.linesList,
         chatInput: els.chatInput,
@@ -395,6 +398,7 @@ function renderAll(kind, ctrl) {
       modePill: els.aiModePill,
       nokeyBar: els.aiNokey,
       pillarsWrap: els.aiPillars,
+      deepExplainBtn: els.deepExplainAi,
       linesStatus: els.linesStatus,
       linesList: els.linesList,
       chatInput: els.chatInput,
@@ -409,6 +413,16 @@ function renderAll(kind, ctrl) {
     return;
   }
 
+  const cachedExp = move ? ctrl.session.explanations.get(move.ply)?.explanation : null;
+  const showExplainMoveBtn = Boolean(move && !ctrl.session.retry && !ctrl.session.variation);
+  const explainMoveActionHtml = !showExplainMoveBtn
+    ? ""
+    : cachedExp?.mode === "llm"
+      ? `<span class="ccr-bubble-ai-tag">✨ AI</span>`
+      : ctrl.latestExplainLoading
+        ? `<button type="button" class="ccr-bubble-link ccr-bubble-ai-btn" disabled>✨ Explaining...</button>`
+        : `<button type="button" class="ccr-bubble-link ccr-bubble-ai-btn" data-explain-ai-move>✨ Explain with AI</button>`;
+
   renderCoachSpeechBubble(
     {
       badge: els.bubbleBadge,
@@ -419,9 +433,17 @@ function renderAll(kind, ctrl) {
     },
     ctrl,
     {
-      footerHtml: `<button type="button" class="ccr-bubble-link" data-open-ai-from-bubble>${aiPanelOpen ? "✨ Ask in AI Chat →" : "✨ Open AI Coach"}</button>`,
+      footerHtml: `<div class="ccr-bubble-foot-actions">${explainMoveActionHtml}<button type="button" class="ccr-bubble-link" data-open-ai-from-bubble>${aiPanelOpen ? "✨ Ask in AI Chat →" : "✨ Open AI Coach"}</button></div>`,
     }
   );
+  els.bubbleFoot?.querySelector("[data-explain-ai-move]")?.addEventListener("click", () => {
+    if (!hasUserAiKey()) {
+      document.getElementById("btn-settings")?.click();
+      return;
+    }
+    const curMove = ctrl.session.getCurrentMove();
+    if (curMove) ctrl.session.loadMoveExplanation(curMove, { allowAi: true });
+  });
   els.bubbleFoot?.querySelector("[data-open-ai-from-bubble]")?.addEventListener("click", () => {
     setAiPanelOpen(true, { focusInput: true });
     setAiSubtab("chat");
@@ -469,6 +491,14 @@ document.querySelectorAll(".ccr-ai-subtab").forEach((btn) => {
 els.btnAiToggle?.addEventListener("click", () => setAiPanelOpen(!aiPanelOpen, { focusInput: !aiPanelOpen }));
 els.aiHideBtn?.addEventListener("click", () => setAiPanelOpen(false));
 els.chatClear?.addEventListener("click", clearChatThread);
+els.deepExplainAi?.addEventListener("click", () => {
+  if (!hasUserAiKey()) {
+    document.getElementById("btn-settings")?.click();
+    return;
+  }
+  const curMove = controller.session.getCurrentMove();
+  if (curMove) controller.session.loadMoveExplanation(curMove, { allowAi: true });
+});
 els.deepToChat?.addEventListener("click", () => setAiSubtab("chat"));
 
 els.btnNextKey?.addEventListener("click", () => controller.jumpKeyMoment(1));

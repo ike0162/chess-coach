@@ -408,6 +408,38 @@ body.ccr-body {
   background: rgba(124, 140, 248, 0.24);
 }
 
+.ccr-bubble-foot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.ccr-bubble-ai-btn {
+  background: rgba(129, 182, 76, 0.16);
+  color: #2f5b15;
+}
+
+.ccr-bubble-ai-btn:hover {
+  background: rgba(129, 182, 76, 0.28);
+}
+
+.ccr-bubble-ai-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.ccr-bubble-ai-tag {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 0.69rem;
+  font-weight: 800;
+  background: rgba(129, 182, 76, 0.18);
+  color: #2f5b15;
+}
+
 /* Morphing Contextual Action Bar */
 .ccr-action-bar {
   display: grid;

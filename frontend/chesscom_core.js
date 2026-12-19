@@ -645,6 +645,9 @@ export class ChesscomSession {
     this.retry = null; // { active, targetPly, move, attempts, showHint, solved, result }
     this.explanations = new Map();
     this.summary = null;
+    this.summaryLoading = false;
+    this._explainInFlight = new Map();
+    this._summaryInFlight = null;
     this.posEvalCache = new Map();
     this.chatHistory = [];
     this.health = null;
@@ -677,6 +680,9 @@ export class ChesscomSession {
     this.chatHistory = [];
     this.explanations.clear();
     this.summary = null;
+    this.summaryLoading = false;
+    this._explainInFlight.clear();
+    this._summaryInFlight = null;
     this.lastAnalysisTiming = null;
     this.shouldAnimateBoard = false;
     try {
@@ -815,6 +821,9 @@ export class ChesscomSession {
     this.review = review;
     this.explanations.clear();
     this.summary = null;
+    this.summaryLoading = false;
+    this._explainInFlight.clear();
+    this._summaryInFlight = null;
     this.variation = null;
     this.sandbox = null;
     this.practice = null;
@@ -840,7 +849,11 @@ export class ChesscomSession {
   updateReviewInPlace(review) {
     if (!review) return;
     this.review = review;
-    this.explanations.clear();
+    for (const [ply, val] of this.explanations.entries()) {
+      if (val?.explanation?.mode !== "llm") {
+        this.explanations.delete(ply);
+      }
+    }
     this._seedPosEvalCacheFromReview(review);
     this.onUpdate("review_refined");
     const m = this.getCurrentMove();
@@ -1845,11 +1858,12 @@ export class ChesscomSession {
     return await this._evalWhatIfBrowser(prevNode.fen, moveNode.moveUci);
   }
 
-  async loadMoveExplanation(move) {
+  async loadMoveExplanation(move, { allowAi = false } = {}) {
     if (!move || !this.review) return null;
-    if (this.explanations.has(move.ply)) {
+    const existing = this.explanations.get(move.ply);
+    if (existing && (!allowAi || existing.explanation?.mode === "llm")) {
       this.onUpdate("explanation");
-      return this.explanations.get(move.ply);
+      return existing;
     }
     const modelKey = `${this.getEffectiveModel()}|pc=${this.review.player_color || "none"}|v2`;
     const cachedIdb = await getCachedExplanation(this.review.game_hash, move.ply, modelKey);
@@ -1861,55 +1875,89 @@ export class ChesscomSession {
       return cachedIdb;
     }
     const det = move.facts?.deterministic_explanation;
-    const hasUserKey = Boolean(getUserSettings().openrouter_api_key);
-    if (!hasUserKey && det) {
-      const localRes = {
-        ply: move.ply,
-        explanation: {
-          ...det,
-          mode: "deterministic",
-          model: null,
-          notice: null,
-        },
-        facts: move.facts || {},
-      };
-      this.explanations.set(move.ply, localRes);
+    const localRes = det
+      ? {
+          ply: move.ply,
+          explanation: {
+            ...det,
+            mode: "deterministic",
+            model: null,
+            notice: null,
+          },
+          facts: move.facts || {},
+        }
+      : null;
+
+    if (!allowAi) {
+      if (localRes) {
+        this.explanations.set(move.ply, localRes);
+      }
       if (this.ply === move.ply) {
         this.onUpdate("explanation");
       }
       return localRes;
     }
-    if (det) {
-      this.onUpdate("explanation_loading");
-    }
-    try {
-      const res = await apiJson("/api/explain", {
-        method: "POST",
-        body: JSON.stringify({
-          game_hash: this.review.game_hash,
-          ply: move.ply,
-          move,
-          headers: this.review.headers || {},
-          player_color: this.review.player_color || null,
-        }),
-      });
-      this.explanations.set(move.ply, res);
-      if (res.explanation?.mode === "llm") {
-        await saveCachedExplanation(this.review.game_hash, move.ply, modelKey, res);
+
+    const hasUserKey = Boolean(getUserSettings().openrouter_api_key);
+    if (!hasUserKey) {
+      if (localRes) {
+        this.explanations.set(move.ply, localRes);
       }
       if (this.ply === move.ply) {
         this.onUpdate("explanation");
       }
-      return res;
-    } catch (err) {
-      this.onUpdate("explanation_error", err.message);
-      return null;
+      return localRes;
     }
+
+    const inFlightKey = `${this.review.game_hash}:${move.ply}:${modelKey}`;
+    if (this._explainInFlight.has(inFlightKey)) {
+      return this._explainInFlight.get(inFlightKey);
+    }
+
+    if (this.ply === move.ply) {
+      this.onUpdate("explanation_loading");
+    }
+
+    const targetGameHash = this.review.game_hash;
+    const reqPromise = (async () => {
+      try {
+        const res = await apiJson("/api/explain", {
+          method: "POST",
+          body: JSON.stringify({
+            game_hash: targetGameHash,
+            ply: move.ply,
+            move,
+            headers: this.review.headers || {},
+            player_color: this.review.player_color || null,
+          }),
+        });
+        if (this.review?.game_hash === targetGameHash) {
+          this.explanations.set(move.ply, res);
+        }
+        if (res.explanation?.mode === "llm") {
+          await saveCachedExplanation(targetGameHash, move.ply, modelKey, res);
+        }
+        if (this.review?.game_hash === targetGameHash && this.ply === move.ply) {
+          this.onUpdate("explanation");
+        }
+        return res;
+      } catch (err) {
+        if (this.review?.game_hash === targetGameHash && this.ply === move.ply) {
+          this.onUpdate("explanation_error", err.message);
+        }
+        return null;
+      } finally {
+        this._explainInFlight.delete(inFlightKey);
+      }
+    })();
+
+    this._explainInFlight.set(inFlightKey, reqPromise);
+    return reqPromise;
   }
 
-  async loadGameSummary() {
+  async loadGameSummary({ allowAi = false } = {}) {
     if (!this.review) return null;
-    if (this.summary) {
+    if (this.summary && (!allowAi || this.summary.mode === "llm")) {
       this.onUpdate("summary");
       return this.summary;
     }
@@ -1920,24 +1968,53 @@ export class ChesscomSession {
       this.onUpdate("summary");
       return cachedIdb;
     }
-    try {
-      const s = await apiJson("/api/summary", {
-        method: "POST",
-        body: JSON.stringify({
-          game_hash: this.review.game_hash,
-          review: this.review,
-        }),
-      });
-      this.summary = s;
-      if (s.mode === "llm") {
-        await saveCachedSummary(this.review.game_hash, modelKey, s);
-      }
-      this.onUpdate("summary");
-      return s;
-    } catch (err) {
-      this.onUpdate("summary_error", err.message);
+    if (!allowAi) {
       return null;
     }
+    const hasUserKey = Boolean(getUserSettings().openrouter_api_key);
+    if (!hasUserKey) {
+      return null;
+    }
+    if (this._summaryInFlight) {
+      return this._summaryInFlight;
+    }
+
+    const targetGameHash = this.review.game_hash;
+    this.summaryLoading = true;
+    this.onUpdate("summary_loading");
+
+    const reqPromise = (async () => {
+      try {
+        const s = await apiJson("/api/summary", {
+          method: "POST",
+          body: JSON.stringify({
+            game_hash: targetGameHash,
+            review: this.review,
+          }),
+        });
+        if (this.review?.game_hash === targetGameHash) {
+          this.summary = s;
+        }
+        if (s.mode === "llm") {
+          await saveCachedSummary(targetGameHash, modelKey, s);
+        }
+        return s;
+      } catch (err) {
+        if (this.review?.game_hash === targetGameHash) {
+          this.onUpdate("summary_error", err.message);
+        }
+        return null;
+      } finally {
+        this._summaryInFlight = null;
+        this.summaryLoading = false;
+        if (this.review?.game_hash === targetGameHash) {
+          this.onUpdate("summary");
+        }
+      }
+    })();
+
+    this._summaryInFlight = reqPromise;
+    return reqPromise;
   }
 
   async refreshCurrentPositionLines() {
