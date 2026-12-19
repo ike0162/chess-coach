@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Chess Coach Studio — Stockfish + Grounded AI Coach</title>
-  <link rel="stylesheet" href="/static/chesscom_base.css?v=5" />
-  <link rel="stylesheet" href="/static/styles.css?v=8" />
+  <link rel="stylesheet" href="/static/chesscom_base.css?v=6" />
+  <link rel="stylesheet" href="/static/styles.css?v=9" />
 </head>
 <body class="theme-green ccr-body">
   <header class="proto-topbar ccr-topbar">
@@ -65,7 +65,7 @@
       </div>
 
       <div class="cc-board-row">
-        <div class="cc-eval-bar-wrap">
+        <div class="cc-eval-bar-wrap" id="eval-bar-wrap">
           <div class="cc-eval-bar-black" id="eval-bar-black" style="height: 50%"></div>
           <span class="cc-eval-score" id="eval-score-label">0.0</span>
         </div>
@@ -392,6 +392,6 @@
 
   <div id="scan-toast" class="scan-toast hidden" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=13"></script>
+  <script type="module" src="/static/app.js?v=14"></script>
 </body>
 </html>

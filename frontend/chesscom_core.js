@@ -259,12 +259,17 @@ export function getBadgeSpecForMove(move) {
 
 export function formatEvalText(cp, mate) {
   if (mate !== null && mate !== undefined) {
-    if (mate === 0) return "M0";
+    if (mate === 0) {
+      if (cp > 0) return "1-0";
+      if (cp < 0) return "0-1";
+      return "#";
+    }
     return `${mate > 0 ? "+" : "-"}M${Math.abs(mate)}`;
   }
   if (cp === null || cp === undefined) return "0.0";
   const val = cp / 100;
-  return `${val >= 0 ? "+" : ""}${val.toFixed(1)}`;
+  if (Math.abs(val) < 0.05) return "0.0";
+  return `${val > 0 ? "+" : ""}${val.toFixed(1)}`;
 }
 
 const FILES = ["a", "b", "c", "d", "e", "f", "g", "h"];

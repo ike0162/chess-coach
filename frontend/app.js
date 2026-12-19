@@ -22,7 +22,7 @@ import {
   renderRichCoachHtml,
   renderSummaryReport,
   toFigurineHtml,
-} from "/static/review_ui.js?v=3";
+} from "/static/review_ui.js?v=4";
 import {
   extractImageFromClipboard,
   extractImageFromDataTransfer,

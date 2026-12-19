@@ -50,7 +50,7 @@ body.ccr-body {
 
 /* Large Board Column (expands cleanly when AI panel is hidden) */
 .ccr-board-col {
-  width: min(620px, calc(100vh - 142px), 41vw);
+  width: min(636px, calc(100vh - 142px), 41vw);
   min-width: 340px;
   flex-shrink: 0;
   display: flex;
@@ -60,13 +60,13 @@ body.ccr-body {
 }
 
 .ccr-main.ai-hidden .ccr-board-col {
-  width: min(670px, calc(100vh - 142px));
+  width: min(686px, calc(100vh - 142px));
 }
 
 .ccr-board-col .cc-player-bar {
   background: transparent;
   border: none;
-  padding: 2px 2px 2px 34px;
+  padding: 2px 2px 2px 48px;
   min-height: 30px;
 }
 
@@ -75,8 +75,8 @@ body.ccr-body {
 }
 
 .ccr-board-col .cc-eval-bar-wrap {
-  width: 24px;
-  border-radius: 4px;
+  width: 40px;
+  border-radius: 5px;
 }
 
 /* Center Game Review Card */

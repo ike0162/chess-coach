@@ -32,7 +32,47 @@ import {
   renderClsBadgeHtml,
   renderRichCoachHtml,
   toFigurineHtml,
-} from "/static/chesscom_core.js?v=12";
+} from "/static/chesscom_core.js?v=13";
+
+export function computeEvalBarState({ winProbWhite = 50, evalCp = 0, mate = null, flipped = false } = {}) {
+  const wp = Number.isFinite(winProbWhite) ? Math.max(0, Math.min(100, winProbWhite)) : 50;
+  const isMate = mate !== null && mate !== undefined;
+  let whiteAhead;
+  if (isMate) {
+    whiteAhead = mate > 0 ? true : mate < 0 ? false : (evalCp ?? wp - 50) >= 0;
+  } else if (evalCp !== null && evalCp !== undefined) {
+    whiteAhead = evalCp >= 0;
+  } else {
+    whiteAhead = wp >= 50;
+  }
+
+  const blackHeightPct = isMate ? (whiteAhead ? 0 : 100) : Math.max(4, Math.min(96, 100 - wp));
+  const scoreText = formatEvalText(evalCp, mate);
+  const labelPosition = whiteAhead ? (flipped ? "top" : "bottom") : flipped ? "bottom" : "top";
+  const labelTone = whiteAhead ? "on-white" : "on-black";
+  const isCompact = scoreText.length >= 5;
+
+  let tooltip;
+  if (mate === 0) {
+    tooltip = whiteAhead ? "Checkmate — White wins (1-0)" : "Checkmate — Black wins (0-1)";
+  } else if (isMate) {
+    tooltip = `${whiteAhead ? "White" : "Black"} has Mate in ${Math.abs(mate)} (${scoreText})`;
+  } else if (Math.abs(evalCp ?? 0) < 25) {
+    tooltip = `Equal position (${scoreText})`;
+  } else {
+    tooltip = `${whiteAhead ? "White" : "Black"} is ahead (${scoreText})`;
+  }
+
+  return {
+    flipped: Boolean(flipped),
+    blackHeightPct,
+    scoreText,
+    labelPosition,
+    labelTone,
+    isCompact,
+    tooltip,
+  };
+}
 
 export {
   BOT_TIERS,
@@ -145,6 +185,10 @@ export class ReviewController {
       bottomCaptured: document.getElementById("bottom-captured"),
       bottomAdv: document.getElementById("bottom-adv"),
       bottomAcc: document.getElementById("bottom-player-acc"),
+      evalBarWrap:
+        document.getElementById("eval-bar-wrap") ||
+        document.getElementById("eval-bar-black")?.parentElement ||
+        null,
       evalBarBlack: document.getElementById("eval-bar-black"),
       evalScoreLabel: document.getElementById("eval-score-label"),
       btnDrawMode: document.getElementById("btn-draw-mode"),
@@ -600,7 +644,8 @@ export class ReviewController {
     }
 
     let wp = 50;
-    let scoreText = "0.0";
+    let evalCp = 0;
+    let evalMate = null;
     const posEval =
       !this.session.review && this.session.position
         ? this.session.posEvalCache.get(spec.fen) || this.session.position.evalData
@@ -612,28 +657,47 @@ export class ReviewController {
     ) {
       const last = this.session.sandbox.nodes[this.session.sandbox.nodes.length - 1];
       wp = last.evalData.win_prob_white;
-      scoreText = formatEvalText(last.evalData.eval_cp, last.evalData.mate);
+      evalCp = last.evalData.eval_cp;
+      evalMate = last.evalData.mate;
     } else if (posEval) {
       wp = posEval.win_prob_white;
-      scoreText = formatEvalText(posEval.eval_cp, posEval.mate);
+      evalCp = posEval.eval_cp;
+      evalMate = posEval.mate;
     } else if (this.session.variation && this.session.variation.kind === "best") {
       const rm = this.session.variation.moveRef;
       wp = rm.win_prob_before;
-      scoreText = formatEvalText(rm.eval_before_cp, rm.mate_before);
+      evalCp = rm.eval_before_cp;
+      evalMate = rm.mate_before;
     } else {
       const m = this.session.getCurrentMove();
       if (m) {
         wp = m.win_prob_after;
-        scoreText = formatEvalText(m.eval_after_cp, m.mate_after);
+        evalCp = m.eval_after_cp;
+        evalMate = m.mate_after;
       }
     }
 
+    const bar = computeEvalBarState({
+      winProbWhite: wp,
+      evalCp,
+      mate: evalMate,
+      flipped: Boolean(this.session.flipped),
+    });
+
+    if (this.els.evalBarWrap) {
+      this.els.evalBarWrap.classList.toggle("flipped", bar.flipped);
+      this.els.evalBarWrap.title = bar.tooltip;
+    }
     if (this.els.evalBarBlack) {
-      const blackPct = this.session.flipped ? wp : 100 - wp;
-      this.els.evalBarBlack.style.height = `${Math.max(4, Math.min(96, blackPct))}%`;
+      this.els.evalBarBlack.style.height = `${bar.blackHeightPct}%`;
     }
     if (this.els.evalScoreLabel) {
-      this.els.evalScoreLabel.textContent = scoreText;
+      this.els.evalScoreLabel.textContent = bar.scoreText;
+      this.els.evalScoreLabel.classList.toggle("pos-top", bar.labelPosition === "top");
+      this.els.evalScoreLabel.classList.toggle("pos-bottom", bar.labelPosition === "bottom");
+      this.els.evalScoreLabel.classList.toggle("on-white", bar.labelTone === "on-white");
+      this.els.evalScoreLabel.classList.toggle("on-black", bar.labelTone === "on-black");
+      this.els.evalScoreLabel.classList.toggle("compact", bar.isCompact);
     }
 
     const h = this.session.review?.headers || {};

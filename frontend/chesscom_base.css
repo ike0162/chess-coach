@@ -392,7 +392,7 @@ input:focus, select:focus, textarea:focus {
 }
 
 .cc-eval-bar-wrap {
-  width: 26px;
+  width: 40px;
   background: #f5f4f0;
   border: 1px solid var(--cc-border);
   border-radius: 5px;
@@ -401,6 +401,11 @@ input:focus, select:focus, textarea:focus {
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
+  user-select: none;
+}
+
+.cc-eval-bar-wrap.flipped {
+  flex-direction: column-reverse;
 }
 
 .cc-eval-bar-black {
@@ -411,16 +416,43 @@ input:focus, select:focus, textarea:focus {
 
 .cc-eval-score {
   position: absolute;
-  left: 50%;
-  bottom: 4px;
-  transform: translateX(-50%);
-  font-size: 0.62rem;
+  left: 0;
+  right: 0;
+  bottom: 5px;
+  text-align: center;
+  font-size: 0.68rem;
+  line-height: 1.1;
   font-weight: 800;
-  color: #1f1d1a;
-  background: rgba(245, 244, 240, 0.9);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+  color: #262421;
   padding: 1px 2px;
-  border-radius: 3px;
   white-space: nowrap;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.cc-eval-score.pos-top {
+  top: 5px;
+  bottom: auto;
+}
+
+.cc-eval-score.pos-bottom {
+  bottom: 5px;
+  top: auto;
+}
+
+.cc-eval-score.on-white {
+  color: #262421;
+}
+
+.cc-eval-score.on-black {
+  color: #f5f4f0;
+}
+
+.cc-eval-score.compact {
+  font-size: 0.58rem;
+  letter-spacing: -0.04em;
 }
 
 .cc-board-stage {
